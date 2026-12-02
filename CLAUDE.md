@@ -100,7 +100,7 @@ it, and override a BOM-managed version only with a comment explaining why.
 | Spring dependency-management plugin | **1.1.7** | Imports the BOMs into every configuration. |
 | JaCoCo | **0.8.16** | Coverage gate in `check`. |
 | CycloneDX Gradle plugin | **3.6.1** | `./gradlew cyclonedxBom` → `backend/build/reports/cyclonedx/bom.json`. |
-| OWASP Dependency-Check Gradle plugin | **13.0.0** | `./gradlew dependencyCheckAggregate` (needs `NVD_API_KEY`), fails on CVSS ≥ 7. |
+| OWASP Dependency-Check Gradle plugin | **13.0.0** | `./gradlew --no-configuration-cache --no-parallel dependencyCheckAggregate`; fails on CVSS ≥ 7. Requires `NVD_API_KEY` in the environment (GitHub secret in CI; your terminal locally, never `.env`). |
 
 ### Backend
 
@@ -148,6 +148,12 @@ it, and override a BOM-managed version only with a comment explaining why.
 
 Docker (distroless, non-root images from the Boot jars; Jib vs. `bootBuildImage` decided at Step 8),
 Helm, Terraform, GitHub Actions ([.github/workflows/backend-ci.yml](.github/workflows/backend-ci.yml)).
+
+CI runs on pushes to `main` and `dev`, on pull requests and nightly. Repository settings it uses:
+secret `NVD_API_KEY` (Dependency-Check), and variable `CODE_SCANNING_ENABLED` — set it to `true` only
+when GitHub code scanning is available (public repo, or private repo with GitHub Code Security); it
+turns on the CodeQL job and the SARIF upload. While the repo is private without Code Security, both
+are skipped and Semgrep is the static-analysis gate. The repo is private; work happens on `dev`.
 
 ## Build and run
 

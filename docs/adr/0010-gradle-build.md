@@ -34,7 +34,10 @@ and produce an SBOM and dependency-vulnerability report in CI.
 - `./gradlew check` replaces `mvn verify` everywhere (CLAUDE.md, CI, Definition of Done).
 - Country tax plug-ins (ADR-0007) become Gradle subprojects.
 - Plugins used in CI must stay compatible with the configuration cache; if one is not, that task
-  runs with `--no-configuration-cache` and the reason is noted.
+  runs with `--no-configuration-cache` and the reason is noted. Known case: the OWASP
+  Dependency-Check plugin 13.0.0 resolves other projects' dependencies while it runs, which breaks
+  under the configuration cache and parallel execution, so `dependencyCheckAggregate` runs with
+  `--no-configuration-cache --no-parallel` (and is marked `notCompatibleWithConfigurationCache`).
 - `springdoc-openapi-gradle-plugin` replaces `springdoc-openapi-maven-plugin` for exporting specs
   (Step 6).
 
