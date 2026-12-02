@@ -1,0 +1,266 @@
+# FurniStore — CLAUDE.md
+
+Read this file first in every session. It carries the rules across sessions.
+
+## Working rule
+
+**Work one step at a time, and stop for review after each step.** At the end of every step, report:
+what was built, how to run it, test results, and open questions. Then wait for "approved, next step"
+or corrections. Do not start the next step on your own. Use plan mode for every new step.
+
+## Project summary
+
+FurniStore is a production-grade, multi-tenant SaaS platform for furniture stores (sofa sets,
+cupboards, beds, dining sets, wardrobes). Each tenant is one store company with one or more
+branches and warehouses. The same code must also install as a single-tenant deployment on a
+client's intranet.
+
+- **Deployment modes** (`app.tenancy.mode`):
+  - `SHARED`: SaaS. One database per service, `tenant_id` on every row, PostgreSQL Row-Level Security.
+  - `DEDICATED`: intranet/on-prem or premium tenant. Own database, same code, same RLS.
+- **Country drives** currency, tax regime and e-invoicing. Saudi Arabia: SAR, 15% VAT, ZATCA
+  (Fatoora). India: INR, GST (CGST+SGST / IGST, HSN), e-invoice IRN. Each new country is a plug-in.
+- **Languages**: English and Arabic (RTL). All times stored in UTC.
+- **Hosting**: **local development first** (Docker Compose on a developer machine). The AWS move
+  (EKS, RDS/Aurora PostgreSQL, MSK, ElastiCache, S3) comes after local testing is done; region and
+  data residency are decided then. Everything stays portable (containers, standard PostgreSQL,
+  standard OIDC, S3 API, Redis protocol) so AWS and Kubernetes/OpenShift intranet installs work.
+- **Item tracking**: both modes in Phase 1, set per variant: `SERIALIZED` (furniture; every unit
+  has a serial + QR/barcode, internal serial and printable QR label when there is no barcode) and
+  `QUANTITY` (accessories such as cushions; tracked by count per location).
+- **Phase 1**: Inventory, product input (purchasing / GRN), billing / invoicing, admin and dashboard.
+- **Phase 2** (later): sales operations and walk-in leads (`sales-service`). Phase 1 must not need rework for it.
+
+Design docs: [docs/architecture.md](docs/architecture.md), [docs/adr/](docs/adr/),
+[docs/domain/inventory-erd.md](docs/domain/inventory-erd.md).
+
+## Repo layout
+
+```
+furnistore/
+├── CLAUDE.md
+├── Makefile / dev.ps1       developer commands (same targets on Linux/macOS and Windows)
+├── .env.example             local secrets template (`make env` / `./dev.ps1 env` creates .env)
+├── backend/                 Gradle multi-project build (Kotlin DSL, Java 25, Spring Boot 4)
+│   ├── settings.gradle.kts  project list; foojay toolchain resolver
+│   ├── gradle/libs.versions.toml   version catalog — the ONLY place versions are declared
+│   ├── build-logic/         convention plugins: furnistore.java-, library-, spring-boot-conventions
+│   ├── platform-commons/    shared libraries: commons-core, commons-web, commons-test
+│   │                        (Step 2 adds tenancy, security, data, messaging, audit)
+│   ├── api-gateway/         edge + BFF for the web app
+│   ├── tenant-service/
+│   ├── catalog-service/
+│   ├── inventory-service/
+│   └── billing-service/
+├── web/                     React 19 + TypeScript + Vite + MUI (admin web app)
+├── mobile/                  Flutter staff app (phones + tablet POS)
+├── design/                  design tokens exported from Figma, design notes
+├── docs/
+│   ├── architecture.md
+│   ├── adr/                 architecture decision records
+│   ├── domain/              ERDs and domain notes
+│   └── openapi/furnistore.yaml   merged OpenAPI 3.1 spec (source of truth for web + mobile clients)
+└── infra/
+    ├── docker-compose/      local stack
+    ├── helm/                charts for all services (EKS and OpenShift) — later
+    └── terraform/           AWS infrastructure — later, after local testing
+```
+
+## Confirmed decisions (2026-12-02)
+
+| Topic | Decision |
+|---|---|
+| Build tool | **Gradle** (Kotlin DSL, version catalog, convention plugins) instead of Maven — see [ADR-0010](docs/adr/0010-gradle-build.md) |
+| Spring Boot line | 4.2.0 + Spring Cloud 2026.0.0 |
+| PostgreSQL | 18 |
+| Cache / sessions / rate limits | **Redis** (not Valkey) |
+| Object storage | **MinIO** locally and on-prem (S3 API; Amazon S3 on AWS) — see [ADR-0009](docs/adr/0009-redis-and-minio.md) |
+| Messaging on small intranet installs | **Kafka only** (single KRaft broker minimum); no RabbitMQ variant |
+| `DEDICATED` mode in Phase 1 | separate installation only |
+| Item tracking | `SERIALIZED` and `QUANTITY` both in Phase 1 |
+| Authorization | identity in Keycloak; roles, permissions, branch scope in tenant-service |
+| Configuration | Kubernetes ConfigMaps/Secrets (env vars locally); no Spring Cloud Config Server |
+| Environment | local Docker Compose now; AWS region and residency decided before the AWS move |
+| Other ERDs (catalog, billing, tenant) | drawn at their own steps |
+| E-invoicing | interfaces + stubs in Phase 1; live ZATCA / IRP later |
+
+## Tech stack and pinned versions
+
+Verified on **2026-12-02** against Maven Central, the Gradle Plugin Portal, services.gradle.org,
+Docker Hub, Quay, Adoptium and AWS docs. All backend versions live in
+`backend/gradle/libs.versions.toml`. Prefer versions managed by the imported BOMs (Spring Boot,
+Spring Cloud, Spring Modulith, springdoc); give a library its own version only when no BOM manages
+it, and override a BOM-managed version only with a comment explaining why.
+
+### Build
+
+| Component | Pinned | Notes |
+|---|---|---|
+| Gradle | **9.9.3** (wrapper, SHA-256 verified) | Runs on any JDK 17+; compiles with the JDK 25 toolchain (auto-downloaded by the foojay resolver if missing). |
+| Spring dependency-management plugin | **1.1.7** | Imports the BOMs into every configuration. |
+| JaCoCo | **0.8.16** | Coverage gate in `check`. |
+| CycloneDX Gradle plugin | **3.6.1** | `./gradlew cyclonedxBom` → `backend/build/reports/cyclonedx/bom.json`. |
+| OWASP Dependency-Check Gradle plugin | **13.0.0** | `./gradlew dependencyCheckAggregate` (needs `NVD_API_KEY`), fails on CVSS ≥ 7. |
+
+### Backend
+
+| Component | Pinned | Notes |
+|---|---|---|
+| Java | **25 LTS** (Eclipse Temurin 25.0.5.1+2) | Virtual threads on (`spring.threads.virtual.enabled=true`). |
+| Spring Boot | **4.2.0** (GA 2026-11-19) | Spring Framework 7. Supersedes 4.1.x, which the prompt doc named as current. |
+| Spring Cloud | **2026.0.0 "Paddington"** | The train for Boot 4.2. Oakwood (2025.1.x) is for Boot 4.0/4.1 only. |
+| Spring Modulith | **2.2.0** | Module boundaries inside each service + event publication registry (outbox). |
+| Hibernate ORM | 7.4.15.Final (Boot-managed) | Do not take Hibernate 8 (CR only). |
+| Jackson | 3.1.8 (Boot-managed) | Jackson 3: packages are `tools.jackson.*`. |
+| Flyway | 12.11.0 (Boot-managed) | 13.x exists; stay on Boot-managed unless a fix is needed. |
+| PostgreSQL JDBC | 42.7.14 (Boot-managed) | |
+| springdoc-openapi | **3.2.1** | Built against Boot 4.2.0. OpenAPI 3.1. |
+| MapStruct | **1.6.3** | 1.7 is beta only. |
+| Bucket4j | **8.23.0** (`bucket4j_jdk17-core` + Lettuce integration) | Rate limiting. |
+| Kafka clients | 4.4.0 (Boot-managed) | |
+| Lettuce | 7.8.0 (Boot-managed) | Redis client. |
+| Micrometer | 1.18.0 (Boot-managed) | + OpenTelemetry (OTLP) for traces. |
+| JUnit Jupiter | 6.1.3 (Boot-managed) | Boot 4 moved to JUnit 6 (same Jupiter API). |
+| Testcontainers | **2.0.5** | Postgres, Kafka, Keycloak, Redis, MinIO (`testcontainers-minio` with the Chainguard image as a compatible substitute). |
+| ArchUnit | **1.5.1** | |
+| REST Assured | **7.0.0** | Verify Groovy compatibility at Step 1. |
+| Pact JVM | **4.7.7** | Consumer-driven contracts between services. |
+
+### Runtime services (images)
+
+| Component | Local / on-prem image | AWS managed | Notes |
+|---|---|---|---|
+| PostgreSQL | **18.7** | RDS / Aurora PostgreSQL 18.7 | 18 has native `uuidv7()`. 19.0 is out but not on RDS yet. |
+| Keycloak | **26.8.2** (`quay.io/keycloak/keycloak`) | Keycloak on EKS (Operator) | 26.8.2 includes a security fix over 26.7.x. |
+| Kafka (KRaft) | **4.2.2** (`apache/kafka`) | Amazon MSK 4.2.x | Broker version matches the newest MSK line. No ZooKeeper. |
+| Redis | **8.12.0** (`redis`, GA 2026-11-22) | ElastiCache (Redis OSS 7.2 or Valkey) — decided at the AWS move | Use only commands available in Redis OSS 7.2 (no Redis 8 query engine, JSON or vector types) so the AWS move is a config change. |
+| MinIO | **`cgr.dev/chainguard/minio`**, pinned by digest | Amazon S3 | Official `minio/minio` images are no longer published (Docker Hub 404) and the upstream repo is archived. Chainguard rebuilds from source daily. See [ADR-0009](docs/adr/0009-redis-and-minio.md). |
+| Observability | **`grafana/otel-lgtm:0.41.2`** (Grafana, Prometheus, Tempo, Loki, OTel Collector in one dev container) | Separate components on EKS (or AWS managed Prometheus/Grafana) | Services export traces and metrics over OTLP (`:4318`). |
+
+### Web and mobile (pinned at their own Step 1)
+
+- Web: React 19 + TypeScript (strict), Vite, pnpm, MUI v9 + MUI X, TanStack Query, React Router,
+  React Hook Form + Zod, Zustand, i18next, Orval-generated client.
+- Mobile: Flutter 3.50 / Dart 3, Riverpod, go_router, Dio + generated client, freezed, Drift,
+  flutter_appauth, flutter_secure_storage, mobile_scanner, local_auth.
+
+### Delivery
+
+Docker (distroless, non-root images from the Boot jars; Jib vs. `bootBuildImage` decided at Step 8),
+Helm, Terraform, GitHub Actions ([.github/workflows/backend-ci.yml](.github/workflows/backend-ci.yml)).
+
+## Build and run
+
+Windows: `./dev.ps1 <target>`. Linux/macOS: `make <target>`. Same targets:
+
+| Target | What it does |
+|---|---|
+| `env` | Create `.env` from `.env.example` with random local secrets (never overwrites) |
+| `up` / `down` / `reset` | Start / stop / stop and delete volumes of the local stack |
+| `test` | Unit tests (`src/test`, no Docker) |
+| `check` | Unit + integration tests (`src/integrationTest`, `*IT`, Testcontainers) + coverage gate |
+| `run <svc>` | Run one service against the local stack (`local` profile is the default) |
+| `sbom` | CycloneDX SBOM |
+
+Directly: `cd backend && ./gradlew check`. Test layout: unit tests in `src/test/java`,
+Testcontainers tests in `src/integrationTest/java` named `*IT`; shared test support (pinned images,
+`AbstractServiceSmokeIT`) in `platform-commons/commons-test`.
+
+## Coding conventions
+
+### General
+- Java 25 language level. Use records for DTOs, commands, events and value objects.
+- No Lombok. No field injection (constructor injection only). No `@Autowired` on fields.
+- Each service is a Spring Modulith application. Package layout per module:
+  `com.furnistore.<service>.<module>.{api, application, domain, infrastructure}`.
+  `domain` has no Spring or JPA web dependencies beyond JPA annotations on entities. ArchUnit enforces this.
+- Never expose JPA entities over the API. Map with MapStruct. No mass assignment.
+- Money is always `Money(BigDecimal amount, CurrencyUnit currency)` in Java and `numeric(19,4)` +
+  `char(3)` currency in SQL. Never `double`/`float`. See [ADR-0006](docs/adr/0006-money-handling.md).
+- Time: `Instant` in code, `timestamptz` in SQL, ISO-8601 UTC on the wire. Branch time zone only for display and "business day" logic.
+- IDs: UUIDv7, generated in the application. Never expose sequential IDs.
+- Optimistic locking (`@Version`) on every aggregate root.
+- Null handling: `Optional` only as a return type; validate inputs with Jakarta Validation.
+
+### API
+- REST, `/api/v1/...`, OpenAPI 3.1 from springdoc. See [ADR-0005](docs/adr/0005-api-versioning.md).
+- Errors are RFC 9457 `application/problem+json` with a stable `code` field. No stack traces.
+- `Idempotency-Key` header required on POST for invoices, payments, GRNs and stock adjustments.
+- `X-Branch-Id` header is validated against the caller's branch scope. Tenant comes only from the token.
+- Money on the wire: `{"amount": "1234.5000", "currency": "SAR"}` (amount as string).
+- Pagination: `page`, `size` (max 200), `sort`; cursor pagination for ledgers and audit logs.
+- Every controller and DTO annotated (`@Tag`, `@Operation`, `@ApiResponse`, `@Schema` with
+  realistic furniture examples).
+
+### Data
+- One database per service (one schema per service locally). No cross-service joins or foreign keys.
+- Flyway per service: `V<n>__<snake_case_description>.sql`; RLS policies live in Flyway.
+- Every tenant table has `tenant_id uuid not null`, RLS enabled and forced, and an index leading with `tenant_id`.
+- Audit columns on every table: `created_at`, `created_by`, `updated_at`, `updated_by`, `version`.
+- Ledger tables (stock movements, audit log, invoice numbers) are append-only. Corrections are new rows.
+
+### Messaging
+- Domain events go through the outbox (Spring Modulith event publication registry) and are externalized to Kafka.
+- Topic name: `furnistore.<service>.<aggregate>.v<major>`; key = `<tenantId>:<aggregateId>`.
+- Envelope: CloudEvents 1.0 with `tenantid` extension. Consumers are idempotent (inbox table).
+
+### Logging and observability
+- Structured JSON logs. Every log line and span carries `tenantId`, `userId`, `traceId`.
+- Never log tokens, passwords, PII (phone, email, national IDs) or full card data.
+
+### Testing
+- Unit tests for domain logic; Testcontainers integration tests for persistence, messaging and security.
+- Every service has cross-tenant isolation tests (tenant A can never read or write tenant B data).
+- ArchUnit tests for layering and module boundaries. Pact tests for service-to-service contracts.
+- Test names describe behaviour: `shouldRejectAdjustment_whenNegativeStockNotAllowed`.
+
+### Git
+- Trunk-based: short-lived branches, PRs into `main`, Conventional Commits (`feat(inventory): ...`).
+- No secrets in Git. Gitleaks runs in CI and as a pre-commit hook.
+
+## Security rules (non-negotiable)
+
+Mapped to OWASP ASVS 5 and OWASP API Security Top 10 (2023).
+
+1. **Tenant isolation (BOLA)**: tenant comes from the JWT only, never from a client header or body.
+   Every query is filtered by tenant through RLS (`SET LOCAL app.tenant_id`) and by branch scope in
+   the application. The app DB user is not the table owner, and RLS is `FORCE`d. Integration tests
+   prove tenant A cannot read or write tenant B data.
+2. **Authentication**: Keycloak (OIDC). Access tokens 5 minutes. Refresh-token rotation with reuse
+   detection. PKCE for public clients. MFA (TOTP + WebAuthn/passkeys) enforced for admin roles.
+   Brute-force protection and password policy on.
+3. **No tokens in browser storage.** The web app uses the gateway BFF with an httpOnly, Secure,
+   SameSite=Strict session cookie and CSRF protection on mutations.
+4. **Authorization**: permission-based (`product:create`, `stock:adjust`, `invoice:void`,
+   `discount:approve`), never role-name checks in code. Every check is tenant + branch scoped.
+5. **Input**: DTOs only, Bean Validation on all inputs, parameterized queries only, file upload
+   type/size checks (magic bytes, not extension) and an antivirus scan hook.
+6. **Business logic**: optimistic locking on stock and invoices, idempotency keys on POST invoice /
+   payment / GRN, no negative stock unless the tenant setting allows it, approval workflow for large
+   adjustments and discounts, gapless invoice numbers per tenant + branch.
+7. **Transport and headers**: TLS everywhere, HSTS, CSP, `X-Content-Type-Options: nosniff`,
+   `frame-ancestors 'none'`. Actuator only on the management port, never through the gateway.
+8. **Data**: PII columns (customer phone/email) encrypted with AES-GCM through a JPA converter (key
+   from KMS/Vault). Secrets from AWS Secrets Manager (Vault or Kubernetes Secrets on-prem), never in
+   Git or images. Audit log is append-only.
+9. **Rate limiting** per tenant and per user at the gateway (Bucket4j + Redis).
+10. **Errors**: generic messages, no stack traces, no internal IDs of other tenants.
+11. **Supply chain**: OWASP Dependency-Check, Trivy image scan, Semgrep/CodeQL, Gitleaks, CycloneDX
+    SBOM in CI. Distroless, non-root images. Pin images by digest in Helm values.
+12. **API docs**: Swagger UI on in dev and staging. In prod off, or only for `PLATFORM_SUPER_ADMIN`
+    behind an IP allowlist. `/v3/api-docs` is never public in prod.
+13. **Claude Code safety**: dev database users only (no production access), never paste real
+    secrets into prompts, MCP connectors scoped to this repo in `.mcp.json`.
+
+## Definition of done (every step)
+
+- Code compiles; `./gradlew check` is green (unit + Testcontainers integration tests + coverage gate).
+- Coverage ≥ 80% lines on domain and service layers.
+- No high or critical findings from Dependency-Check, Trivy, Semgrep/CodeQL or Gitleaks.
+- Flyway migrations included (with RLS policies for new tenant tables).
+- OpenAPI and Swagger docs updated: every new endpoint annotated with examples and tried via
+  Swagger "Authorize".
+- Cross-tenant isolation test for every new tenant-scoped endpoint.
+- CLAUDE.md and docs (architecture, ADRs, ERDs) updated when the design changes.
+- No `TODO` without a linked issue.
+- Step summary posted: what was built, how to run it, test results, open questions. Then **stop**.

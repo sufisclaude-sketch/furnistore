@@ -1,0 +1,2 @@
+com.furnistore.commons.web.problem.ProblemDetailsAutoConfiguration
+com.furnistore.commons.web.openapi.OpenApiConventionsAutoConfiguration

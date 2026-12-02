@@ -1,0 +1,81 @@
+# api-gateway — defaults for every environment. Secure by default: Swagger aggregation off,
+# actuator only on the management port.
+#
+# Routing rule: each service owns a fixed set of top-level resources under /api/v1. Add a path here
+# when a service adds a new top-level resource. Unknown paths get a 404 from the gateway.
+spring:
+  application:
+    name: api-gateway
+  profiles:
+    default: local
+  threads:
+    virtual:
+      enabled: true
+  cloud:
+    gateway:
+      server:
+        webmvc:
+          # Clients whose X-Forwarded-* headers the gateway trusts; it then forwards X-Forwarded-Host/Proto
+          # so services build URLs (e.g. the OpenAPI "servers" entry) that point at the gateway.
+          # Deployments set GATEWAY_TRUSTED_PROXIES to the ingress/load-balancer address range (regex).
+          trusted-proxies: ${GATEWAY_TRUSTED_PROXIES:127\.0\.0\.1|0:0:0:0:0:0:0:1}
+          routes:
+            - id: tenant-service
+              uri: ${furnistore.gateway.services.tenant}
+              predicates:
+                - Path=/api/v1/tenants/**,/api/v1/plans/**,/api/v1/branches/**,/api/v1/locations/**,/api/v1/settings/**,/api/v1/users/**,/api/v1/invitations/**,/api/v1/roles/**,/api/v1/permissions/**,/api/v1/feature-flags/**,/api/v1/dashboard/tenant/**
+            - id: catalog-service
+              uri: ${furnistore.gateway.services.catalog}
+              predicates:
+                - Path=/api/v1/categories/**,/api/v1/brands/**,/api/v1/products/**,/api/v1/variants/**,/api/v1/price-lists/**,/api/v1/barcodes/**,/api/v1/dashboard/catalog/**
+            - id: inventory-service
+              uri: ${furnistore.gateway.services.inventory}
+              predicates:
+                - Path=/api/v1/suppliers/**,/api/v1/purchase-orders/**,/api/v1/goods-receipts/**,/api/v1/supplier-invoices/**,/api/v1/stock-items/**,/api/v1/stock-levels/**,/api/v1/stock-movements/**,/api/v1/reservations/**,/api/v1/transfers/**,/api/v1/adjustments/**,/api/v1/stock-counts/**,/api/v1/reorder-rules/**,/api/v1/low-stock-alerts/**,/api/v1/repair-orders/**,/api/v1/dashboard/inventory/**
+            - id: billing-service
+              uri: ${furnistore.gateway.services.billing}
+              predicates:
+                - Path=/api/v1/customers/**,/api/v1/quotations/**,/api/v1/invoices/**,/api/v1/payments/**,/api/v1/credit-notes/**,/api/v1/einvoices/**,/api/v1/dashboard/billing/**
+
+server:
+  port: 8080
+  shutdown: graceful
+  error:
+    include-stacktrace: never
+    include-message: never
+    include-binding-errors: never
+
+management:
+  server:
+    port: 9080
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  tracing:
+    sampling:
+      probability: 1.0
+  otlp:
+    metrics:
+      export:
+        enabled: false
+
+furnistore:
+  gateway:
+    services:
+      tenant: ${TENANT_SERVICE_URL:http://localhost:8081}
+      catalog: ${CATALOG_SERVICE_URL:http://localhost:8082}
+      inventory: ${INVENTORY_SERVICE_URL:http://localhost:8083}
+      billing: ${BILLING_SERVICE_URL:http://localhost:8084}
+    api-docs:
+      enabled: false
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false

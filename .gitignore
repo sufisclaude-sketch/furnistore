@@ -1,0 +1,36 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+
+# Gradle / Java
+.gradle/
+build/
+!**/src/**/build/
+out/
+*.class
+*.log
+hs_err_pid*
+
+# IDEs and OS
+.idea/
+*.iml
+.vscode/
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
+
+# Office lock files (e.g. docs/~$document.docx)
+~$*
+
+# Node (web/) and Flutter (mobile/) — refined in their own steps
+node_modules/
+.dart_tool/
+.flutter-plugins*
+
+# Personal planning documents (kept local; the repo is public)
+docs/Furniture Store SaaS*.docx

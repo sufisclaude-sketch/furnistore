@@ -1,0 +1,38 @@
+# Local development: ONE Swagger UI at http://localhost:8080/swagger-ui.html with a dropdown per service.
+furnistore:
+  gateway:
+    api-docs:
+      enabled: true
+
+springdoc:
+  api-docs:
+    # Needed for /v3/api-docs/swagger-config, which tells Swagger UI where each service's spec is.
+    enabled: true
+  swagger-ui:
+    enabled: true
+    path: /swagger-ui.html
+    urls-primary-name: tenant
+    urls:
+      - name: tenant
+        url: /api-docs/tenant
+      - name: catalog
+        url: /api-docs/catalog
+      - name: inventory
+        url: /api-docs/inventory
+      - name: billing
+        url: /api-docs/billing
+    oauth:
+      client-id: furnistore-swagger
+      use-pkce-with-authorization-code-grant: true
+
+management:
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: http://127.0.0.1:4318/v1/traces
+  otlp:
+    metrics:
+      export:
+        enabled: true
+        url: http://127.0.0.1:4318/v1/metrics

@@ -1,0 +1,28 @@
+# Local development against infra/docker-compose (see README.md).
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:${POSTGRES_HOST_PORT:5432}/tenant_db
+    username: tenant_app
+    password: ${DB_APP_PASSWORD}
+  flyway:
+    # Migrations run as the schema owner; the application connects as a non-owner role (ADR-0001).
+    user: tenant_migrator
+    password: ${DB_MIGRATOR_PASSWORD}
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
+
+management:
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: http://127.0.0.1:4318/v1/traces
+  otlp:
+    metrics:
+      export:
+        enabled: true
+        url: http://127.0.0.1:4318/v1/metrics

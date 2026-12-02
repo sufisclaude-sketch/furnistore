@@ -1,0 +1,411 @@
+# FurniStore — Architecture
+
+Status: **Draft for review** · Date: 2026-12-02 · Scope: Phase 1 (inventory, purchasing/GRN,
+billing, admin, dashboard), designed so Phase 2 (sales / walk-in leads) plugs in without rework.
+
+Decisions are recorded in [ADRs](adr/README.md). Pinned versions live in [CLAUDE.md](../CLAUDE.md).
+
+---
+
+## 1. System context
+
+```mermaid
+flowchart LR
+    subgraph People
+        STAFF["Store staff<br/>(admin, manager, clerk, cashier)<br/>Web browser"]
+        FLOOR["Floor staff<br/>Flutter app on phone / tablet POS"]
+        PADMIN["Platform super-admin<br/>(SaaS owner)"]
+    end
+
+    FS[["FurniStore platform"]]
+
+    subgraph External["External systems"]
+        IDP["Keycloak<br/>(identity, MFA, organizations)"]
+        ZATCA["ZATCA Fatoora<br/>(Saudi e-invoicing)"]
+        IRP["India IRP / GSP<br/>(GST e-invoice IRN)"]
+        MAIL["Email / SMS provider<br/>(invites, alerts)"]
+        PRN["Receipt and label printers<br/>(network / Bluetooth)"]
+        AV["Antivirus scanner<br/>(upload hook)"]
+    end
+
+    STAFF -->|HTTPS, session cookie| FS
+    FLOOR -->|HTTPS, bearer token| FS
+    PADMIN -->|HTTPS| FS
+    STAFF -.->|login + MFA| IDP
+    FLOOR -.->|OIDC + PKCE| IDP
+    FS -->|OIDC, Admin API| IDP
+    FS -->|clearance / reporting| ZATCA
+    FS -->|IRN generation| IRP
+    FS -->|notifications| MAIL
+    FLOOR -->|ESC/POS, ZPL| PRN
+    FS -->|scan files| AV
+```
+
+Keycloak runs inside our deployment but is a separate product, so it is shown as external. ZATCA
+and IRP integrations are interfaces only in Phase 1 ([ADR-0007](adr/0007-country-tax-and-einvoicing-plugins.md)).
+
+## 2. Containers
+
+```mermaid
+flowchart TB
+    WEBAPP["web<br/>React SPA served by nginx"]
+    MOB["mobile<br/>Flutter app"]
+
+    subgraph Edge
+        CDN["CloudFront + WAF<br/>(Route on-prem)"]
+        GW["api-gateway<br/>Spring Cloud Gateway (MVC)<br/>BFF, JWT check, rate limit"]
+    end
+
+    subgraph Services["Domain services (Spring Boot 4, Java 25)"]
+        TEN["tenant-service"]
+        CAT["catalog-service"]
+        INV["inventory-service"]
+        BIL["billing-service"]
+    end
+
+    KC["Keycloak"]
+    K[("Kafka (KRaft) / MSK")]
+    R[("Redis / ElastiCache<br/>sessions, cache, rate limits, idempotency")]
+    S3[("Object storage, S3 API<br/>MinIO local and on-prem, S3 on AWS")]
+
+    subgraph DBs["PostgreSQL 18 (one database per service)"]
+        DBT[("tenant_db")]
+        DBC[("catalog_db")]
+        DBI[("inventory_db")]
+        DBB[("billing_db")]
+        DBK[("keycloak_db")]
+    end
+
+    MOB --> CDN
+    WEBAPP --> CDN
+    CDN --> GW
+    CDN --> WEBAPP
+    GW --> TEN & CAT & INV & BIL
+    GW <--> KC
+    GW --> R
+    TEN --> DBT
+    CAT --> DBC
+    INV --> DBI
+    BIL --> DBB
+    KC --> DBK
+    TEN -->|Admin API| KC
+    TEN & CAT & INV & BIL <--> K
+    CAT & BIL --> S3
+    INV & BIL & TEN & CAT --> R
+```
+
+## 3. Services and responsibilities
+
+| Service | Responsibilities (Phase 1) |
+|---|---|
+| **api-gateway** | Single entry point. Routing; BFF for the web app (OAuth2 login, server-side session in Redis, token relay, CSRF); bearer-token validation for mobile; tenant resolution from the JWT; rate limiting per tenant and user; CORS; security headers; aggregated Swagger UI; dashboard fan-out (calls each service's `/dashboard` endpoints and merges results). |
+| **tenant-service** (platform) | Tenants and onboarding; subscription plans and limits (branches, users, SKUs); branches; warehouses and storage locations; tenant settings (country, currency, tax registration, invoice prefix, logo, negative-stock policy, approval thresholds); users, invitations and role assignment (Keycloak Admin API); custom roles and role→permission mapping; branch scopes; feature flags. |
+| **catalog-service** | Category tree (Living Room > Sofas > L-Shape); brands; products and variants/SKUs (fabric, colour, size, finish); JSONB attributes (dimensions, material, weight, assembly); images; price lists (cost, MRP, selling, minimum); barcodes; tax category and HSN/SAC code; tracking mode (serialized or quantity); search. |
+| **inventory-service** | Suppliers; purchase orders; goods receipt notes (GRN); supplier invoices; serialized stock items (serial + QR/barcode; internal serial and printable QR label when there is no manufacturer barcode); quantity-tracked items such as accessories (count per location, moving average cost); stock levels per location; immutable stock movement ledger; reservations; branch-to-branch transfers; adjustments with approval; stock counts; reorder rules and low-stock alerts; damage and repair; per-item lifecycle timeline. |
+| **billing-service** | Customers (basic, PII encrypted); quotations; sales invoices; tax via `TaxEngine` plug-in per country; discounts with approval; payments (cash, card, bank transfer, split, partial/advance); credit notes and returns; invoice PDF with QR; gapless invoice numbers per tenant + branch; e-invoicing via `EInvoiceProvider` plug-in per country. |
+| **platform-commons** (library) | `TenantContext`, RLS connection hook, Hibernate `@TenantId`; security config and permission evaluator; audit logging; RFC 9457 error handler; idempotency filter; outbox / inbox; `Money`; pagination; OpenAPI conventions; Testcontainers test kit. |
+
+**Dashboard**: each service exposes read-only `/api/v1/dashboard/*` endpoints over its own data
+(stock value, low stock, aging stock, movers, today's sales, outstanding payments, recent
+movements). The gateway aggregates them. A separate reporting service with its own read store is
+deferred until cross-service reports need it.
+
+**Phase 2**: `sales-service` (leads, visits, follow-ups, customisation requests) reuses billing
+customers, catalog products, inventory reservations and billing invoices through the same APIs and events.
+
+## 4. Data ownership
+
+Each service owns its data. Nobody else reads its database. Other services get data through the
+service's API (synchronous) or by keeping a local, read-only projection fed by its events.
+
+| Owner | Owns (source of truth) | Projections it keeps from others |
+|---|---|---|
+| tenant-service | tenant, plan, subscription, branch, warehouse, location, tenant_settings, role, permission, role_permission, user_profile, user_branch_scope, invitation, feature_flag | — |
+| catalog-service | category, brand, product, product_variant, attribute definitions, image metadata, price_list, price, barcode, tax_category | tenant settings (country, currency) |
+| inventory-service | supplier, purchase_order, goods_receipt, supplier_invoice, stock_item, stock_level, stock_movement, stock_reservation, stock_transfer, stock_adjustment, stock_count, reorder_rule, low_stock_alert, repair_order | product_variant_snapshot (catalog), location_snapshot (tenant) |
+| billing-service | customer, quotation, invoice, invoice_line, tax_line, payment, credit_note, invoice_number_series, einvoice_submission | product snapshot at sale time (catalog), tenant settings (tenant) |
+| Keycloak | credentials, MFA devices, sessions, organizations (one per tenant), organization membership | — |
+| Object storage | binary files: product images, invoice PDFs, e-invoice XML, labels | metadata rows stay in the owning service |
+
+Every service also has `event_publication` (outbox), `processed_event` (inbox) and `audit_log`
+tables from platform-commons.
+
+## 5. Synchronous vs asynchronous communication
+
+Rule: **synchronous** when the caller needs the answer to finish the user's request;
+**asynchronous** (Kafka events through the outbox) for everything that can happen after commit.
+
+### 5.1 Synchronous calls (REST over HTTP, Spring HTTP service clients)
+
+| Caller → callee | Call | Why sync |
+|---|---|---|
+| gateway → all services | user requests, dashboard fan-out | user is waiting |
+| tenant → Keycloak Admin API | create organization, invite user, assign membership | user is waiting; failure must be visible |
+| billing → catalog | current price, tax category, HSN for lines on a draft invoice | price must be authoritative at sale time (cached in Redis, 60 s) |
+| billing → inventory | `POST /reservations` (reserve serials/qty) when issuing an invoice | must not sell stock that is not there |
+| inventory → catalog | validate variant + tracking mode on PO/GRN creation | user is waiting (projection used for display) |
+| any service → tenant | user access snapshot (permissions + branch scope) on cache miss | needed to authorize the request |
+
+All sync calls propagate the caller's JWT (token relay), carry the trace context, use timeouts
+(2 s default), retries only on idempotent calls, and a circuit breaker.
+
+### 5.2 Asynchronous events (Kafka, at-least-once, idempotent consumers)
+
+| Producer | Events | Consumers |
+|---|---|---|
+| tenant | `TenantProvisioned`, `TenantSettingsChanged`, `BranchCreated/Updated`, `LocationCreated/Updated`, `UserAccessChanged` | catalog, inventory, billing (projections, cache eviction), gateway (cache eviction) |
+| catalog | `ProductCreated/Updated`, `VariantCreated/Updated/Discontinued`, `PriceChanged` | inventory (variant snapshot), billing (cache eviction) |
+| inventory | `GoodsReceived`, `StockMovementRecorded`, `StockLevelChanged`, `LowStockDetected`, `TransferDispatched`, `TransferReceived`, `AdjustmentApproved`, `ReservationExpired` | billing (availability hints), notifications later, dashboard caches |
+| billing | `InvoiceIssued`, `InvoiceVoided`, `CreditNoteIssued`, `PaymentReceived` | inventory (turn reservation into `SALE` movement, `RETURN` on credit note) |
+
+### 5.3 Example: issuing an invoice (saga with reservation)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant UI as Web / Tablet POS
+    participant GW as api-gateway
+    participant BIL as billing-service
+    participant CAT as catalog-service
+    participant INV as inventory-service
+    participant K as Kafka
+
+    UI->>GW: POST /api/v1/invoices (Idempotency-Key)
+    GW->>BIL: forward + bearer JWT
+    BIL->>CAT: GET prices, tax category (cached)
+    BIL->>INV: POST /reservations (invoice draft id, serials / qty)
+    INV-->>BIL: 201 reservation (expires in 15 min)
+    BIL->>BIL: TaxEngine(country) → totals<br/>next gapless number (row lock)<br/>save invoice + outbox row (one tx)
+    BIL-->>GW: 201 invoice
+    GW-->>UI: 201 invoice
+    BIL-)K: InvoiceIssued (from outbox)
+    K-)INV: InvoiceIssued
+    INV->>INV: reservation → SALE movements<br/>(idempotent by event id)
+    Note over INV: If no InvoiceIssued arrives,<br/>the reservation expires and is released
+```
+
+## 6. Tenancy model
+
+Details and trade-offs: [ADR-0001](adr/0001-tenancy-model.md).
+
+- `app.tenancy.mode = SHARED`: one database per service, every tenant table has `tenant_id`,
+  PostgreSQL RLS enabled and **forced**; the app connects as a non-owner role.
+- `app.tenancy.mode = DEDICATED`: same schema, same RLS, but the database (and normally the whole
+  installation) belongs to one tenant. Used for intranet/on-prem and premium tenants.
+- Tenant identity comes **only** from the validated JWT (`organization` claim mapped to `tenant_id`).
+  Branch comes from `X-Branch-Id`, checked against the user's branch scope.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant GW as api-gateway
+    participant S as inventory-service
+    participant PG as PostgreSQL (RLS)
+
+    C->>GW: request (cookie or bearer)
+    GW->>GW: validate JWT, resolve tenant from claim,<br/>rate limit (tenant, user)
+    GW->>S: request + bearer JWT + X-Branch-Id
+    S->>S: TenantFilter → TenantContext(tenantId, userId, branchIds)<br/>check X-Branch-Id ∈ branch scope<br/>permission check (stock:adjust)
+    S->>PG: BEGIN, then SELECT set_config('app.tenant_id', :tid, true)
+    S->>PG: SELECT ... FROM stock_item WHERE ... (Hibernate adds tenant_id)
+    PG-->>S: only rows where tenant_id = current_setting('app.tenant_id')
+    S->>PG: COMMIT (setting is cleared with the transaction)
+```
+
+Two layers protect every query: Hibernate `@TenantId` adds the filter, and RLS rejects anything
+that slips through. Missing tenant context = no rows (the policy compares with a NULL setting).
+
+## 7. Authentication and authorization
+
+Details: [ADR-0002](adr/0002-identity-provider.md).
+
+### 7.1 Web app via BFF (no tokens in the browser)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser (SPA)
+    participant GW as api-gateway (BFF, confidential client)
+    participant KC as Keycloak
+    participant V as Redis (Spring Session)
+    participant S as Service
+
+    B->>GW: GET /api/v1/me (no session)
+    GW-->>B: 401
+    B->>GW: navigate /oauth2/authorization/keycloak
+    GW-->>B: 302 to Keycloak (code flow + PKCE, state, nonce)
+    B->>KC: login (password + TOTP / passkey), pick organization
+    KC-->>B: 302 /login/oauth2/code/keycloak?code=...
+    B->>GW: callback with code
+    GW->>KC: exchange code (client auth + PKCE verifier)
+    KC-->>GW: access (5 min), refresh (rotating), ID token
+    GW->>V: store tokens in server-side session
+    GW-->>B: Set-Cookie SESSION (httpOnly, Secure, SameSite=Strict) + XSRF-TOKEN cookie
+    B->>GW: POST /api/v1/... (cookie + X-XSRF-TOKEN header)
+    GW->>GW: CSRF check, refresh token if near expiry
+    GW->>S: request + Authorization: Bearer (token relay)
+```
+
+`SameSite=Strict` only works because Keycloak and the app share one registrable domain
+(e.g. `auth.example.com` and `app.example.com`); the OIDC redirect back is then a same-site
+navigation. This is a deployment requirement for SaaS and intranet installs alike.
+
+### 7.2 Mobile app via OIDC Authorization Code + PKCE
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant M as Flutter app (public client)
+    participant SB as System browser
+    participant KC as Keycloak
+    participant GW as api-gateway
+    participant S as Service
+
+    M->>SB: open authorize URL (code_challenge S256)
+    SB->>KC: login + MFA, pick organization
+    KC-->>M: redirect to app scheme with code (claimed https link)
+    M->>KC: token request (code + code_verifier)
+    KC-->>M: access (5 min) + refresh (rotating, reuse detection)
+    M->>M: store tokens in secure storage, biometric unlock
+    M->>GW: API call with Authorization: Bearer
+    GW->>GW: validate JWT, rate limit
+    GW->>S: forward bearer
+```
+
+### 7.3 Authorization
+
+- Keycloak holds **identity**: users, credentials, MFA, organizations (= tenants), membership, and
+  coarse realm roles (`PLATFORM_SUPER_ADMIN`).
+- tenant-service holds **authorization**: tenant roles (built-in `TENANT_ADMIN`, `STORE_MANAGER`,
+  `INVENTORY_CLERK`, `PURCHASE_OFFICER`, `CASHIER`, `ACCOUNTANT`, `VIEWER`, plus custom roles),
+  role → permission mapping, user → branch scope.
+- Services resolve an **access snapshot** `(tenantId, userId) → {permissions, branchIds}` from
+  Redis, loading it from tenant-service on miss; `UserAccessChanged` evicts it. This keeps tokens
+  small and lets admins change roles without re-login.
+- Code checks permissions only: `@PreAuthorize("hasPermission(#branchId, 'stock:adjust')")`.
+
+## 8. Deployment view
+
+### 8.0 Local development (current target)
+
+Everything runs on a developer machine with Docker Compose (`infra/docker-compose/`). Services run
+from the IDE or as containers. The AWS move (8.1) happens after local testing is done.
+
+```mermaid
+flowchart LR
+    DEV["Browser / emulator"] --> VITE["web dev server<br/>Vite :5173<br/>(proxies /api, /oauth2, /login)"]
+    DEV --> GW
+    VITE --> GW["api-gateway :8080"]
+    GW --> TEN["tenant :8081"] & CAT["catalog :8082"] & INV["inventory :8083"] & BIL["billing :8084"]
+    GW <--> KC["Keycloak :8180<br/>(realm import)"]
+
+    subgraph Compose["docker compose"]
+        PG[("PostgreSQL 18 :5432 (POSTGRES_HOST_PORT)<br/>one database per service")]
+        KAF[("Kafka 4.2 KRaft :9092<br/>single broker")]
+        RED[("Redis 8 :6379")]
+        MIN[("MinIO :9000")]
+        OBS["OTel Collector, Prometheus,<br/>Grafana :3000, Loki, Tempo"]
+        KC
+    end
+
+    TEN & CAT & INV & BIL --> PG
+    KC --> PG
+    TEN & CAT & INV & BIL <--> KAF
+    GW & TEN & CAT & INV & BIL --> RED
+    CAT & BIL --> MIN
+    TEN & CAT & INV & BIL & GW --> OBS
+```
+
+- Gateway and Keycloak are both on `localhost` (different ports), which is the same site, so the
+  `SameSite=Strict` BFF cookie works locally without extra DNS setup.
+- Actuator runs on a separate management port per service (gateway 9080, services 9081–9084), not routed by the gateway.
+- The PostgreSQL host port is `POSTGRES_HOST_PORT` in `.env` (default 5432) for machines that already run PostgreSQL.
+- The gateway forwards `X-Forwarded-*` only for trusted proxies (`GATEWAY_TRUSTED_PROXIES`, loopback locally), so specs fetched through it advertise the gateway URL and Swagger "Try it out" goes through the gateway.
+- Local secrets live in an untracked `.env` file; `.env.example` with dummy values is committed.
+- Seed data (Step 7): 2 demo tenants (one Saudi, one Indian), 3 branches, 200 products.
+
+### 8.1 AWS (SaaS) — after local testing
+
+```mermaid
+flowchart TB
+    U["Users"] --> CF["CloudFront + AWS WAF"]
+    CF --> ALB["ALB (AWS Load Balancer Controller)"]
+
+    subgraph VPC["VPC (3 AZs)"]
+        subgraph Public["Public subnets"]
+            ALB
+            NAT["NAT gateways"]
+        end
+        subgraph Private["Private subnets — EKS"]
+            subgraph NS["namespace furnistore"]
+                WEB["web (nginx) x2"]
+                GW["api-gateway x2+ (HPA)"]
+                TEN["tenant-service x2"]
+                CAT["catalog-service x2"]
+                INV["inventory-service x2+"]
+                BIL["billing-service x2+"]
+            end
+            subgraph NSI["namespace identity"]
+                KC["Keycloak x2 (Operator)"]
+            end
+            subgraph NSO["namespace observability"]
+                OTEL["OTel Collector, Prometheus,<br/>Grafana, Loki, Tempo"]
+            end
+            ESO["External Secrets Operator"]
+        end
+        subgraph Data["Data subnets"]
+            RDS[("Aurora PostgreSQL 18<br/>(Multi-AZ)")]
+            MSK[("Amazon MSK 4.2 (KRaft)")]
+            EC[("ElastiCache (Redis)")]
+        end
+    end
+
+    S3[("S3 (SSE-KMS)")]
+    SM["Secrets Manager + KMS"]
+
+    ALB --> WEB & GW
+    ALB --> KC
+    GW --> TEN & CAT & INV & BIL
+    TEN & CAT & INV & BIL & KC --> RDS
+    TEN & CAT & INV & BIL --> MSK
+    GW & TEN & CAT & INV & BIL --> EC
+    CAT & BIL --> S3
+    ESO --> SM
+```
+
+- Routing: `/` → web, `/api/**`, `/oauth2/**`, `/login/**`, `/logout` → gateway, `auth.` host → Keycloak.
+- Services are reachable only inside the cluster (NetworkPolicies, default deny).
+- Pods use IRSA / EKS Pod Identity for S3, MSK and Secrets Manager; no static AWS keys.
+- Infra as code: Terraform (VPC, EKS, Aurora, MSK, ElastiCache, S3, KMS, Secrets Manager,
+  CloudFront, WAF). Apps: Helm charts, one per service, plus an umbrella chart.
+
+### 8.2 Intranet / on-prem (Kubernetes or OpenShift, single tenant)
+
+Same images and Helm charts with `values-onprem.yaml`, `app.tenancy.mode=DEDICATED`.
+
+| AWS | On-prem equivalent |
+|---|---|
+| CloudFront + WAF + ALB | Ingress controller or OpenShift Route (+ client WAF if any) |
+| Aurora PostgreSQL | PostgreSQL 18 operator (CloudNativePG or Crunchy) or client-managed PostgreSQL |
+| MSK | Strimzi Kafka operator (KRaft), 1–3 brokers. Kafka is the only supported broker, even for small installs |
+| ElastiCache | Redis (single instance or Sentinel) |
+| S3 | MinIO (Chainguard image, see ADR-0009), or the client's existing S3-compatible store |
+| Secrets Manager | HashiCorp Vault or Kubernetes Secrets (sealed) via External Secrets Operator |
+| IRSA | Kubernetes service accounts + static credentials from Vault |
+
+OpenShift specifics: images run as arbitrary non-root UID (restricted-v2 SCC), no privileged
+init containers, Routes with edge or re-encrypt TLS.
+
+## 9. Cross-cutting concerns
+
+- **Observability**: OpenTelemetry traces (OTLP) and Micrometer metrics, tagged with `tenantId`.
+  Per-tenant dashboards and SLOs in Grafana. Logs in Loki with trace correlation.
+- **Resilience**: timeouts, retries (idempotent only), circuit breakers on sync calls; outbox makes
+  event publishing survive Kafka outages; consumers are idempotent via `processed_event`.
+- **Idempotency**: `Idempotency-Key` stored in Redis (24 h) with the response hash; replays return the stored response.
+- **Files**: uploads go to the owning service, are checked (type, size, AV hook), then stored in
+  object storage under `tenants/{tenantId}/...`; downloads through short-lived pre-signed URLs.
+- **Localization**: API returns message codes; clients translate. Invoice PDFs are bilingual
+  (Arabic + English) where the country requires it.
+- **Backups**: Aurora PITR (35 days) and S3 versioning in SaaS; documented backup jobs for on-prem.
