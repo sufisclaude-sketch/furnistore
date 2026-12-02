@@ -4,7 +4,7 @@ name: backend-ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
   schedule:
     - cron: "0 2 * * *" # nightly: picks up newly published CVEs
