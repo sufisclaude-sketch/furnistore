@@ -6,7 +6,7 @@ GRADLE := ./backend/gradlew -p backend
 SERVICES := api-gateway tenant-service catalog-service inventory-service billing-service
 
 .DEFAULT_GOAL := help
-.PHONY: help env up down reset ps logs build test check run sbom clean require-env
+.PHONY: help env up down reset ps logs build test check run sbom depcheck clean require-env
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-10s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -51,6 +51,10 @@ run: ## Run one service locally (SVC=tenant-service)
 
 sbom: ## Generate the CycloneDX SBOM (backend/build/reports/cyclonedx)
 	$(GRADLE) cyclonedxBom
+
+depcheck: ## OWASP Dependency-Check (needs NVD_API_KEY in the environment)
+	@test -n "$$NVD_API_KEY" || (echo "Set NVD_API_KEY first: read -rs NVD_API_KEY && export NVD_API_KEY" && exit 1)
+	$(GRADLE) --no-configuration-cache --no-parallel dependencyCheckAggregate
 
 clean: ## Delete backend build outputs
 	$(GRADLE) clean

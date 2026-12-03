@@ -56,6 +56,7 @@ FurniStore dev commands (./dev.ps1 <target>)
   check      Unit + Testcontainers integration tests + coverage gate (needs Docker)
   run <svc>  Run one service locally: $($Services -join ', ')
   sbom       Generate the CycloneDX SBOM (backend/build/reports/cyclonedx)
+  depcheck   OWASP Dependency-Check (needs an NVD API key; asks for it if NVD_API_KEY is not set)
   clean      Delete backend build outputs
 "@
     }
@@ -83,6 +84,26 @@ FurniStore dev commands (./dev.ps1 <target>)
         Invoke-Gradle ":${Service}:bootRun"
     }
     "sbom" { Invoke-Gradle cyclonedxBom }
+    "depcheck" {
+        # OWASP Dependency-Check needs an NVD API key. Use NVD_API_KEY from this shell or your Windows
+        # user environment; otherwise ask for it (hidden input) and use it for this run only.
+        $prompted = $false
+        if (-not $env:NVD_API_KEY) { $env:NVD_API_KEY = [Environment]::GetEnvironmentVariable("NVD_API_KEY", "User") }
+        if (-not $env:NVD_API_KEY) {
+            $secure = Read-Host "NVD API key (hidden; used for this run only)" -AsSecureString
+            $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+            try { $env:NVD_API_KEY = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+            finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+            $prompted = $true
+        }
+        $ErrorActionPreference = "Continue"
+        & (Join-Path $Root "backend\gradlew.bat") -p (Join-Path $Root "backend") --console=plain `
+            --no-configuration-cache --no-parallel dependencyCheckAggregate
+        $code = $LASTEXITCODE
+        if ($prompted) { Remove-Item Env:NVD_API_KEY }
+        Write-Host "Report: backend\build\reports\dependency-check\dependency-check-report.html (exit code $code)"
+        exit $code
+    }
     "clean" { Invoke-Gradle clean }
     default { throw "Unknown target '$Target'. Run './dev.ps1 help'." }
 }
