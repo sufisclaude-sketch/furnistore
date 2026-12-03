@@ -26,11 +26,17 @@ and a bug in one query must never leak data between tenants (OWASP API1: BOLA).
 3. The application connects as role `<svc>_app`, which is **not** the table owner and has no
    `BYPASSRLS`. Flyway runs as `<svc>_migrator` (owner). Platform reporting jobs that must read
    across tenants use a separate, audited role.
-4. The tenant is set per transaction with `SELECT set_config('app.tenant_id', ?, true)`
-   (transaction-local), executed by a platform-commons hook at transaction start. This is safe
-   with connection pools because the setting is cleared at commit/rollback.
-5. `TenantContext` is filled **only** from the validated JWT (`organization` claim → `tenant_id`
-   lookup). Never from a header, path or body. Background jobs and Kafka consumers set it from the
+4. The tenant is set on the connection, not per statement: a Hibernate
+   `MultiTenantConnectionProvider` (platform-commons `commons-data`) runs
+   `set_config('app.tenant_id', <tenant>, false)` when Hibernate acquires a connection and resets it
+   to `''` before the connection returns to the pool. (Implemented in Step 2; this replaces the first
+   draft's transaction-local `set_config(..., true)` hook, which Hibernate offers no clean place to
+   run.) Policies read `nullif(current_setting('app.tenant_id', true), '')::uuid`, so an empty or
+   reset setting means "no tenant": no rows and no inserts. Integration tests run with a one-connection
+   pool to prove a reused connection never carries the previous tenant.
+5. `TenantContext` is filled **only** from the validated JWT: the single organization in the token
+   and its `tenant_id` attribute (a token with zero or several organizations is refused with
+   `TENANT_NOT_SELECTED`). Never from a header, path or body. Background jobs and Kafka consumers set it from the
    event's `tenantid` attribute and the event is trusted only because it came from our outbox.
 6. Branch scope (`X-Branch-Id`) is enforced in the application against the user's access snapshot.
    Branch is not part of RLS in Phase 1 (most queries are tenant-wide for admins).

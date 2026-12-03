@@ -72,7 +72,13 @@ jacoco {
     toolVersion = version("jacoco")
 }
 
-val integrationTest = tasks.named<Test>("integrationTest")
+val testcontainersLimit = gradle.sharedServices.registerIfAbsent("testcontainers", TestcontainersLimit::class) {
+    maxParallelUsages = 1
+}
+
+val integrationTest = tasks.named<Test>("integrationTest") {
+    usesService(testcontainersLimit)
+}
 val coverageData = fileTree(layout.buildDirectory) { include("jacoco/*.exec") }
 
 tasks.jacocoTestReport {
