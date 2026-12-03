@@ -1,7 +1,7 @@
 // Root project: supply-chain tooling that works across all subprojects.
 // Run in CI:  ./gradlew cyclonedxBom          -> build/reports/cyclonedx/ (SBOM)
 //             ./gradlew --no-configuration-cache --no-parallel dependencyCheckAggregate
-//                                             -> build/reports/dependency-check-report.{html,sarif}
+//                                             -> build/reports/dependency-check/dependency-check-report.{html,sarif}
 //
 // The Dependency-Check plugin (13.0.0) resolves every project's dependencies while it runs, which
 // Gradle's configuration cache and parallel execution do not allow, so that one task must run with

@@ -101,7 +101,7 @@ FurniStore dev commands (./dev.ps1 <target>)
             --no-configuration-cache --no-parallel dependencyCheckAggregate
         $code = $LASTEXITCODE
         if ($prompted) { Remove-Item Env:NVD_API_KEY }
-        Write-Host "Report: backend\build\reports\dependency-check-report.html (exit code $code)"
+        Write-Host "Report: backend\build\reports\dependency-check\dependency-check-report.html (exit code $code)"
         exit $code
     }
     "clean" { Invoke-Gradle clean }
