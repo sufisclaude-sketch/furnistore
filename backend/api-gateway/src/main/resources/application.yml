@@ -11,6 +11,36 @@ spring:
   threads:
     virtual:
       enabled: true
+  config:
+    import:
+      # Local development secrets (untracked .env at the repo root); absent in containers.
+      - optional:file:.env[.properties]
+      - optional:file:../.env[.properties]
+      - optional:file:../../.env[.properties]
+  autoconfigure:
+    # The gateway documents no API of its own; it only proxies each service's spec.
+    exclude: com.furnistore.commons.web.openapi.OpenApiConventionsAutoConfiguration
+  security:
+    oauth2:
+      client:
+        registration:
+          keycloak:
+            client-id: furnistore-bff
+            client-secret: ${KC_BFF_CLIENT_SECRET:}
+            authorization-grant-type: authorization_code
+            scope: openid,profile,email,organization
+        provider:
+          keycloak:
+            issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8180/realms/furnistore}
+            user-name-attribute: preferred_username
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8180/realms/furnistore}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
   cloud:
     gateway:
       server:
@@ -23,7 +53,7 @@ spring:
             - id: tenant-service
               uri: ${furnistore.gateway.services.tenant}
               predicates:
-                - Path=/api/v1/tenants/**,/api/v1/plans/**,/api/v1/branches/**,/api/v1/locations/**,/api/v1/settings/**,/api/v1/users/**,/api/v1/invitations/**,/api/v1/roles/**,/api/v1/permissions/**,/api/v1/feature-flags/**,/api/v1/dashboard/tenant/**
+                - Path=/api/v1/me,/api/v1/me/**,/api/v1/tenants/**,/api/v1/plans/**,/api/v1/branches/**,/api/v1/locations/**,/api/v1/settings/**,/api/v1/users/**,/api/v1/invitations/**,/api/v1/roles/**,/api/v1/permissions/**,/api/v1/feature-flags/**,/api/v1/dashboard/tenant/**
             - id: catalog-service
               uri: ${furnistore.gateway.services.catalog}
               predicates:
@@ -40,6 +70,16 @@ spring:
 server:
   port: 8080
   shutdown: graceful
+  servlet:
+    session:
+      timeout: 30m
+      cookie:
+        # __Host- prefix: Secure, Path=/, no Domain. HttpOnly + SameSite=Strict (CLAUDE.md security rule 3).
+        name: __Host-FS_SESSION
+        http-only: true
+        secure: true
+        same-site: strict
+        path: /
   error:
     include-stacktrace: never
     include-message: never
@@ -73,6 +113,16 @@ furnistore:
       billing: ${BILLING_SERVICE_URL:http://localhost:8084}
     api-docs:
       enabled: false
+    # Browser lands here after login (the web app). Keycloak sends it here after logout.
+    login-success-url: /
+    post-logout-redirect-url: "{baseUrl}"
+    rate-limit:
+      enabled: true
+      per-user:
+        capacity: 300
+        period: 1m
+      per-tenant-capacity: 3000
+      per-tenant-period: 1m
 
 springdoc:
   api-docs:

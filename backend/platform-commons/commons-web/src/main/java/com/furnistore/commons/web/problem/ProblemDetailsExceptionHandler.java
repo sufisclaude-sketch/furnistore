@@ -23,10 +23,8 @@ import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
-import java.net.URI;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * Turns every error into an RFC 9457 {@code application/problem+json} response with a stable
@@ -39,7 +37,7 @@ import java.util.Locale;
 @RestControllerAdvice
 public class ProblemDetailsExceptionHandler extends ResponseEntityExceptionHandler {
 
-    static final String PROBLEM_TYPE_PREFIX = "urn:furnistore:problem:";
+    static final String PROBLEM_TYPE_PREFIX = ProblemResponses.PROBLEM_TYPE_PREFIX;
     private static final Logger log = LoggerFactory.getLogger(ProblemDetailsExceptionHandler.class);
 
     @ExceptionHandler(DomainException.class)
@@ -116,14 +114,7 @@ public class ProblemDetailsExceptionHandler extends ResponseEntityExceptionHandl
     }
 
     private void enrich(ProblemDetail problem, ErrorCode code, NativeWebRequest request) {
-        problem.setType(URI.create(PROBLEM_TYPE_PREFIX + code.code().toLowerCase(Locale.ROOT).replace('_', '-')));
-        problem.setTitle(code.title());
-        problem.setInstance(URI.create(path(request)));
-        problem.setProperty("code", code.code());
-        String traceId = traceId();
-        if (traceId != null) {
-            problem.setProperty("traceId", traceId);
-        }
+        ProblemResponses.enrich(problem, code, path(request));
     }
 
     static ErrorCode codeFor(HttpStatusCode status) {

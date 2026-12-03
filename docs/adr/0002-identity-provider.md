@@ -37,6 +37,19 @@ should be zero for Phase 1.
    keycloak-config-cli for environments).
 9. Keycloak and the app must share one registrable domain (e.g. `auth.example.com` /
    `app.example.com`) so the BFF session cookie can be `SameSite=Strict`.
+10. **Token contract** (Step 2): each organization carries a `tenant_id` attribute; the
+    organization membership mapper adds the organization id and attributes to the token
+    (`organization.<alias>.tenant_id`). An AMR mapper adds `amr`, and FurniStore's copies of the
+    browser and direct-grant flows tag password as `pwd`, TOTP as `otp` and passkeys as `hwk`
+    (valid for the 10-hour SSO session). Services grant administrative permissions only when `amr`
+    shows a second factor, so MFA holds even if a Keycloak flow is misconfigured.
+11. **Realm as code**: `infra/docker-compose/keycloak/realm-furnistore.json` holds Keycloak 26.8's
+    default client scopes and flows (from a partial export of a fresh realm, ids, keys and secrets
+    removed) plus FurniStore's settings. A Testcontainers contract test
+    (`KeycloakTokenContractIT`) imports this exact file into Keycloak 26.8.2 and checks that a real
+    token parses into the expected tenant, user and `amr`. Keycloak imports a realm only if it does
+    not exist yet: after changing the file locally, delete the realm (or `./dev.ps1 reset`) and
+    restart Keycloak.
 
 ## Consequences
 
@@ -45,6 +58,8 @@ should be zero for Phase 1.
   (English + Arabic login pages).
 - Organizations feature must be enabled on the realm; tests use the Keycloak Testcontainer with an
   imported realm.
+- Keycloak upgrades must re-run the contract test; if default scopes or flows change, regenerate
+  the defaults part of the realm file from a fresh export.
 
 ## Alternatives considered
 

@@ -45,8 +45,13 @@ furnistore/
 │   ├── settings.gradle.kts  project list; foojay toolchain resolver
 │   ├── gradle/libs.versions.toml   version catalog — the ONLY place versions are declared
 │   ├── build-logic/         convention plugins: furnistore.java-, library-, spring-boot-conventions
-│   ├── platform-commons/    shared libraries: commons-core, commons-web, commons-test
-│   │                        (Step 2 adds tenancy, security, data, messaging, audit)
+│   ├── platform-commons/    shared libraries:
+│   │     commons-core       Money, error codes, DomainException
+│   │     commons-web        RFC 9457 problems, OpenAPI conventions
+│   │     commons-security   JWT resource server, TenantContext, permissions, MFA policy, authz
+│   │     commons-data       RLS connection hook, TenantScopedEntity, audit log, platform migrations
+│   │     commons-test       PostgreSQL with real roles, TestIdentityServer, ArchUnit rules, smoke tests
+│   │                        (messaging/outbox arrives in Step 3)
 │   ├── api-gateway/         edge + BFF for the web app
 │   ├── tenant-service/
 │   ├── catalog-service/
@@ -121,7 +126,7 @@ it, and override a BOM-managed version only with a comment explaining why.
 | Lettuce | 7.8.0 (Boot-managed) | Redis client. |
 | Micrometer | 1.18.0 (Boot-managed) | + OpenTelemetry (OTLP) for traces. |
 | JUnit Jupiter | 6.1.3 (Boot-managed) | Boot 4 moved to JUnit 6 (same Jupiter API). |
-| Testcontainers | **2.0.5** | Postgres, Kafka, Keycloak, Redis, MinIO (`testcontainers-minio` with the Chainguard image as a compatible substitute). |
+| Testcontainers | **2.0.5** | Postgres (with migrator/app roles), Redis, Keycloak (generic container importing the real realm file), later Kafka and MinIO. Integration-test suites run one project at a time (`TestcontainersLimit` build service). |
 | ArchUnit | **1.5.1** | |
 | REST Assured | **7.0.0** | Verify Groovy compatibility at Step 1. |
 | Pact JVM | **4.7.7** | Consumer-driven contracts between services. |
@@ -173,6 +178,20 @@ Directly: `cd backend && ./gradlew check`. Test layout: unit tests in `src/test/
 Testcontainers tests in `src/integrationTest/java` named `*IT`; shared test support (pinned images,
 `AbstractServiceSmokeIT`) in `platform-commons/commons-test`.
 
+### Signing in locally
+
+1. `./dev.ps1 up`, then `./dev.ps1 run tenant-service` and `./dev.ps1 run api-gateway`.
+2. Open http://localhost:8080/oauth2/authorization/keycloak and sign in as `demo.manager` (password:
+   `KC_DEV_DEMO_PASSWORD` in `.env`). You land on `/api/v1/me`: the demo tenant, the Store manager
+   role and its permissions. `platform.admin` must enrol TOTP on first login.
+3. Swagger UI: http://localhost:8080/swagger-ui.html, "Authorize" (client `furnistore-swagger`,
+   scopes `openid organization`).
+
+The realm file is imported only when the realm does not exist. After changing
+`infra/docker-compose/keycloak/realm-furnistore.json`, delete the `furnistore` realm (admin console)
+or run `./dev.ps1 reset` (deletes all local data), then start Keycloak again. The demo tenant's
+roles are seeded by tenant-service in the `local` profile only (`DemoTenantSeeder`).
+
 ## Coding conventions
 
 ### General
@@ -211,6 +230,31 @@ Testcontainers tests in `src/integrationTest/java` named `*IT`; shared test supp
 - Topic name: `furnistore.<service>.<aggregate>.v<major>`; key = `<tenantId>:<aggregateId>`.
 - Envelope: CloudEvents 1.0 with `tenantid` extension. Consumers are idempotent (inbox table).
 
+### Tenancy and security building blocks (use these, do not re-invent)
+- **Entity**: extend `TenantScopedEntity` (commons-data). Never set `tenantId` yourself.
+- **Migration** for every tenant table, in the same file as `create table`:
+  ```sql
+  alter table <t> enable row level security;
+  alter table <t> force row level security;
+  create policy <t>_tenant_isolation on <t>
+      using (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
+      with check (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+  ```
+  The smoke test fails the build if a table with `tenant_id` misses this.
+- **Authorization**: `@PreAuthorize("@authz.can('<permission>')")` or
+  `@authz.canInBranch('<permission>', #branchId)`. New permissions go into `Permissions` and, if
+  appropriate, `BuiltInRole`. Administrative ones go into `Permissions.REQUIRES_MFA`.
+- **Current caller**: `TenantContext.require()` (tenant, user, branch). Background work:
+  `TenantContext.runAs(context, task)`.
+- **Audit**: entity changes are audited automatically; mark PII fields `@AuditMasked`; record business
+  actions with `AuditTrail.record(action, type, id, details)` inside the transaction;
+  `@AuditExcluded` only for append-only ledger rows.
+- **Platform tables** shared by all services go in `commons-data/src/main/resources/db/platform`
+  (own history `flyway_platform_history`), never in a service's `db/migration`.
+- **Tests**: integration tests use `FurniStorePostgres.register` (app role, RLS active) and
+  `TestIdentityServer` (signed tokens with any tenant, roles, `amr`; `grant(...)` stubs
+  `/api/v1/me`). Every tenant-scoped endpoint gets a two-tenant isolation test.
+
 ### Logging and observability
 - Structured JSON logs. Every log line and span carries `tenantId`, `userId`, `traceId`.
 - Never log tokens, passwords, PII (phone, email, national IDs) or full card data.
@@ -230,8 +274,8 @@ Testcontainers tests in `src/integrationTest/java` named `*IT`; shared test supp
 Mapped to OWASP ASVS 5 and OWASP API Security Top 10 (2023).
 
 1. **Tenant isolation (BOLA)**: tenant comes from the JWT only, never from a client header or body.
-   Every query is filtered by tenant through RLS (`SET LOCAL app.tenant_id`) and by branch scope in
-   the application. The app DB user is not the table owner, and RLS is `FORCE`d. Integration tests
+   Every query is filtered by tenant through RLS (`app.tenant_id`, set on each connection Hibernate
+   acquires and cleared on release, see ADR-0001) and by branch scope in the application. The app DB user is not the table owner, and RLS is `FORCE`d. Integration tests
    prove tenant A cannot read or write tenant B data.
 2. **Authentication**: Keycloak (OIDC). Access tokens 5 minutes. Refresh-token rotation with reuse
    detection. PKCE for public clients. MFA (TOTP + WebAuthn/passkeys) enforced for admin roles.

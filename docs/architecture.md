@@ -144,7 +144,7 @@ Rule: **synchronous** when the caller needs the answer to finish the user's requ
 | billing → catalog | current price, tax category, HSN for lines on a draft invoice | price must be authoritative at sale time (cached in Redis, 60 s) |
 | billing → inventory | `POST /reservations` (reserve serials/qty) when issuing an invoice | must not sell stock that is not there |
 | inventory → catalog | validate variant + tracking mode on PO/GRN creation | user is waiting (projection used for display) |
-| any service → tenant | user access snapshot (permissions + branch scope) on cache miss | needed to authorize the request |
+| any service → tenant | `GET /api/v1/me` with the caller's token: access snapshot (permissions + branch scope), cached 60 s | needed to authorize the request |
 
 All sync calls propagate the caller's JWT (token relay), carry the trace context, use timeouts
 (2 s default), retries only on idempotent calls, and a circuit breaker.
@@ -206,15 +206,33 @@ sequenceDiagram
     C->>GW: request (cookie or bearer)
     GW->>GW: validate JWT, resolve tenant from claim,<br/>rate limit (tenant, user)
     GW->>S: request + bearer JWT + X-Branch-Id
-    S->>S: TenantFilter → TenantContext(tenantId, userId, branchIds)<br/>check X-Branch-Id ∈ branch scope<br/>permission check (stock:adjust)
-    S->>PG: BEGIN, then SELECT set_config('app.tenant_id', :tid, true)
-    S->>PG: SELECT ... FROM stock_item WHERE ... (Hibernate adds tenant_id)
-    PG-->>S: only rows where tenant_id = current_setting('app.tenant_id')
-    S->>PG: COMMIT (setting is cleared with the transaction)
+    S->>S: validate JWT, TenantContextFilter: tenant from token,<br/>permissions from access snapshot, X-Branch-Id in scope,<br/>bind TenantContext (Java ScopedValue)
+    S->>S: method security @authz.can('stock:adjust')
+    S->>PG: acquire connection: set_config('app.tenant_id', tid, false)
+    S->>PG: SELECT ... FROM stock_item WHERE tenant_id = tid (Hibernate @TenantId)
+    PG-->>S: RLS keeps only rows of the tenant in app.tenant_id
+    S->>PG: release connection: clear app.tenant_id before it returns to the pool
 ```
 
 Two layers protect every query: Hibernate `@TenantId` adds the filter, and RLS rejects anything
-that slips through. Missing tenant context = no rows (the policy compares with a NULL setting).
+that slips through. Missing tenant context = no rows and no inserts: policies compare with
+`nullif(current_setting('app.tenant_id', true), '')::uuid`, which is NULL when no tenant is set.
+
+How it is built (Step 2, `platform-commons`):
+
+- **`TenantContext`** (commons-security) is a record bound per request with a Java 25 `ScopedValue`
+  by `TenantContextFilter`, right after JWT validation. Background work binds it with
+  `TenantContext.runAs(...)`. No ThreadLocal, so nothing leaks between requests on virtual threads.
+- **Connection hook** (commons-data): a Hibernate `MultiTenantConnectionProvider` sets
+  `app.tenant_id` when Hibernate acquires a connection and clears it on release. Plain JDBC outside
+  Hibernate gets no tenant and therefore sees nothing (fail-closed).
+- **`TenantScopedEntity`** base class: UUIDv7 id, `@TenantId tenant_id`, audit columns, `@Version`.
+- **Audit log**: platform table `audit_log` in every service database, migrated with its own Flyway
+  history (`flyway_platform_history`) after the service's migrations. Hibernate listeners record
+  create/update/delete with before/after values (`@AuditMasked` PII shows `***`); `AuditTrail.record`
+  records business actions. A trigger rejects UPDATE, DELETE and TRUNCATE (append-only).
+- **Tests** connect as the non-owner app role (superusers bypass RLS), and every service's smoke test
+  fails if a table with `tenant_id` lacks enabled + forced RLS and a policy.
 
 ## 7. Authentication and authorization
 
@@ -241,11 +259,28 @@ sequenceDiagram
     GW->>KC: exchange code (client auth + PKCE verifier)
     KC-->>GW: access (5 min), refresh (rotating), ID token
     GW->>V: store tokens in server-side session
-    GW-->>B: Set-Cookie SESSION (httpOnly, Secure, SameSite=Strict) + XSRF-TOKEN cookie
+    GW-->>B: Set-Cookie __Host-FS_SESSION (HttpOnly, Secure, SameSite=Strict) + XSRF-TOKEN cookie
     B->>GW: POST /api/v1/... (cookie + X-XSRF-TOKEN header)
-    GW->>GW: CSRF check, refresh token if near expiry
-    GW->>S: request + Authorization: Bearer (token relay)
+    GW->>GW: CSRF check, refresh token if near expiry, rate limit
+    GW->>S: request + Authorization: Bearer (relay), no cookie, no CSRF header
 ```
+
+Gateway implementation (Step 2): two filter chains in `GatewaySecurityConfiguration`.
+
+- **Bearer chain**: `/api/**` with `Authorization: Bearer` (mobile, Swagger "Authorize"). JWT
+  validated at the gateway and again in the service; header passed through; stateless; no CSRF.
+- **Browser (BFF) chain**: everything else. `oauth2Login` with PKCE (the Keycloak client requires
+  S256), tokens in the Spring Session (Redis), `csrf.spa()` with a Secure SameSite=Strict
+  `XSRF-TOKEN` cookie, `SessionTokenRelayFilter` puts the session's access token (refreshed when
+  needed) on API calls and strips `Cookie` and `X-XSRF-TOKEN`. API calls without a session get
+  401 problem+json, never a login redirect.
+- **Logout** is `POST /logout` with the CSRF header, answered by a redirect to Keycloak's
+  end-session endpoint. The web app must submit it as a top-level form (navigation), not XHR:
+  only a navigation follows that redirect and ends the Keycloak SSO session too.
+- **Rate limits** (Bucket4j on Redis, both chains): per user and per tenant, 429 problem+json with
+  `Retry-After`. If Redis is down, requests are allowed and a warning is logged.
+- **Headers**: CSP `default-src 'none'; frame-ancestors 'none'` on `/api/**`, `X-Frame-Options: DENY`,
+  `nosniff`, `Referrer-Policy: no-referrer`, HSTS on HTTPS.
 
 `SameSite=Strict` only works because Keycloak and the app share one registrable domain
 (e.g. `auth.example.com` and `app.example.com`); the OIDC redirect back is then a same-site
@@ -280,10 +315,22 @@ sequenceDiagram
 - tenant-service holds **authorization**: tenant roles (built-in `TENANT_ADMIN`, `STORE_MANAGER`,
   `INVENTORY_CLERK`, `PURCHASE_OFFICER`, `CASHIER`, `ACCOUNTANT`, `VIEWER`, plus custom roles),
   role → permission mapping, user → branch scope.
-- Services resolve an **access snapshot** `(tenantId, userId) → {permissions, branchIds}` from
-  Redis, loading it from tenant-service on miss; `UserAccessChanged` evicts it. This keeps tokens
-  small and lets admins change roles without re-login.
-- Code checks permissions only: `@PreAuthorize("hasPermission(#branchId, 'stock:adjust')")`.
+- Services resolve an **access snapshot** `(tenantId, userId) → {permissions, branchIds}` by calling
+  tenant-service `GET /api/v1/me` **with the caller's own token** (so the lookup is tenant-scoped
+  too), cached in-process (Caffeine) for 60 s. Role changes therefore apply within a minute;
+  event-based eviction (`UserAccessChanged`) arrives with the Kafka outbox. If tenant-service cannot
+  answer, requests fail closed with 503. tenant-service reads its own database instead.
+- A tenant role can never grant platform permissions; `platform:*` comes only from the
+  `PLATFORM_SUPER_ADMIN` realm role.
+- Code checks permissions only, through the `authz` bean:
+  `@PreAuthorize("@authz.can('product:write')")`, `@PreAuthorize("@authz.canInBranch('stock:adjust', #branchId)")`.
+  An ArchUnit rule rejects any other `@PreAuthorize` expression.
+- **MFA in code**: administrative permissions (`tenant:update`, `branch:manage`, `user:invite`,
+  `user:manage`, `role:manage`, `platform:*`) are granted only if the token's `amr` claim shows a
+  second factor (`otp`, `hwk`, ...), otherwise 403 `MFA_REQUIRED`. Keycloak's browser flow tags
+  password as `pwd`, TOTP as `otp` and passkeys as `hwk` for the SSO session (10 h).
+- Errors: 401 `UNAUTHENTICATED`, 403 `TENANT_NOT_SELECTED` (token with zero or several tenants),
+  403 `BRANCH_NOT_ALLOWED`, 403 `ACCESS_DENIED`, 403 `MFA_REQUIRED`, 503 `SERVICE_UNAVAILABLE`.
 
 ## 8. Deployment view
 

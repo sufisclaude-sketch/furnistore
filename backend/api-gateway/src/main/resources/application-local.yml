@@ -3,6 +3,8 @@ furnistore:
   gateway:
     api-docs:
       enabled: true
+    # No web app yet: after login, show the signed-in user's access (GET /api/v1/me via tenant-service).
+    login-success-url: http://localhost:8080/api/v1/me
 
 springdoc:
   api-docs:

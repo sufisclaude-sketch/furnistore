@@ -23,6 +23,8 @@ rootProject.name = "furnistore-backend"
 include(
     "platform-commons:commons-core",
     "platform-commons:commons-web",
+    "platform-commons:commons-security",
+    "platform-commons:commons-data",
     "platform-commons:commons-test",
     "api-gateway",
     "tenant-service",

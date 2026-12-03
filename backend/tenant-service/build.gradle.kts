@@ -4,7 +4,7 @@ plugins {
 }
 
 dependencies {
-    implementation(project(":platform-commons:commons-web"))
+    implementation(project(":platform-commons:commons-data"))
     implementation(libs.spring.boot.starter.actuator)
     implementation(libs.spring.boot.starter.data.jpa)
     implementation(libs.spring.boot.starter.flyway)
@@ -14,5 +14,6 @@ dependencies {
     runtimeOnly(libs.postgresql)
 
     testImplementation(libs.spring.boot.starter.test)
+    testImplementation(project(":platform-commons:commons-test"))
     integrationTestImplementation(project(":platform-commons:commons-test"))
 }

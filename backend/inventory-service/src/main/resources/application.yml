@@ -15,6 +15,12 @@ spring:
       - optional:file:.env[.properties]
       - optional:file:../.env[.properties]
       - optional:file:../../.env[.properties]
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # Keycloak realm; every service validates tokens itself (no trust in the network).
+          issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8180/realms/furnistore}
   jpa:
     open-in-view: false
     hibernate:
@@ -49,6 +55,10 @@ management:
         enabled: false
 
 furnistore:
+  security:
+    access-snapshot:
+      # tenant-service answers GET /api/v1/me with the caller's permissions (cached 60 s).
+      url: ${TENANT_SERVICE_URL:http://localhost:8081}
   openapi:
     title: FurniStore Inventory API
     description: Suppliers, purchasing, goods receipts, stock items, movements, transfers, adjustments and counts.
