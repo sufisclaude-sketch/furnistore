@@ -167,6 +167,7 @@ Windows: `./dev.ps1 <target>`. Linux/macOS: `make <target>`. Same targets:
 | `check` | Unit + integration tests (`src/integrationTest`, `*IT`, Testcontainers) + coverage gate |
 | `run <svc>` | Run one service against the local stack (`local` profile is the default) |
 | `sbom` | CycloneDX SBOM |
+| `depcheck` | OWASP Dependency-Check of shipped code (uses `NVD_API_KEY`; `dev.ps1` asks for it if unset, for that run only) |
 
 Directly: `cd backend && ./gradlew check`. Test layout: unit tests in `src/test/java`,
 Testcontainers tests in `src/integrationTest/java` named `*IT`; shared test support (pinned images,
@@ -257,6 +258,18 @@ Mapped to OWASP ASVS 5 and OWASP API Security Top 10 (2023).
     behind an IP allowlist. `/v3/api-docs` is never public in prod.
 13. **Claude Code safety**: dev database users only (no production access), never paste real
     secrets into prompts, MCP connectors scoped to this repo in `.mcp.json`.
+
+## Accepted findings (supply chain)
+
+Scans cover what ships. A finding is accepted only with a reason, a scope and a review date; re-check
+each one when the named library releases an update, and remove it here when fixed.
+
+| Since | Finding | Where | Why accepted | Re-check |
+|---|---|---|---|---|
+| 2026-12-03 | CVE-2026-71290, CVE-2026-54399, CVE-2026-54428 (High/Critical) in httpclient5 5.5.1 / httpcore5 5.3.6 shaded inside `docker-java-transport-zerodep` 3.7.1 | `platform-commons/commons-test` only (Testcontainers 2.0.5) — test tooling, never on a service or gateway runtime classpath; excluded from Dependency-Check via `skipProjects` | No fixed docker-java release exists; used only by tests talking to the local Docker daemon | Each Testcontainers / docker-java release |
+
+Also off in Dependency-Check: the .NET assembly analyzer (no .NET code) and Sonatype OSS Index (needs a
+registered token; NVD covers Maven artifacts).
 
 ## Definition of done (every step)
 
