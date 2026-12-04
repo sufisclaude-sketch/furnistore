@@ -22,7 +22,7 @@ should be zero for Phase 1.
    - `tenant-service-admin` — service account with minimal Admin API roles (manage users and
      organizations in the realm, nothing else).
 3. Tokens: access token 5 minutes; refresh token rotation with reuse detection (revoke refresh
-   token, max reuse 0); SSO session idle 30 min for admins, configurable per tenant plan.
+   token, max reuse 0); SSO session at most 1 hour, 15 minutes idle (gateway session idle 15 min).
 4. MFA: TOTP and WebAuthn/passkeys. Required for `PLATFORM_SUPER_ADMIN` and `TENANT_ADMIN`;
    optional (tenant setting) for others.
 5. **Keycloak holds identity, not fine-grained authorization.** Tenant roles, role → permission
@@ -41,7 +41,7 @@ should be zero for Phase 1.
     organization membership mapper adds the organization id and attributes to the token
     (`organization.<alias>.tenant_id`). An AMR mapper adds `amr`, and FurniStore's copies of the
     browser and direct-grant flows tag password as `pwd`, TOTP as `otp` and passkeys as `hwk`
-    (valid for the 10-hour SSO session). Services grant administrative permissions only when `amr`
+    (valid for the 1-hour SSO session). Services grant administrative permissions only when `amr`
     shows a second factor, so MFA holds even if a Keycloak flow is misconfigured.
 11. **Realm as code**: `infra/docker-compose/keycloak/realm-furnistore.json` holds Keycloak 26.8's
     default client scopes and flows (from a partial export of a fresh realm, ids, keys and secrets

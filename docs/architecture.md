@@ -328,7 +328,7 @@ sequenceDiagram
 - **MFA in code**: administrative permissions (`tenant:update`, `branch:manage`, `user:invite`,
   `user:manage`, `role:manage`, `platform:*`) are granted only if the token's `amr` claim shows a
   second factor (`otp`, `hwk`, ...), otherwise 403 `MFA_REQUIRED`. Keycloak's browser flow tags
-  password as `pwd`, TOTP as `otp` and passkeys as `hwk` for the SSO session (10 h).
+  password as `pwd`, TOTP as `otp` and passkeys as `hwk` for the SSO session (at most 1 h, 15 min idle).
 - Errors: 401 `UNAUTHENTICATED`, 403 `TENANT_NOT_SELECTED` (token with zero or several tenants),
   403 `BRANCH_NOT_ALLOWED`, 403 `ACCESS_DENIED`, 403 `MFA_REQUIRED`, 503 `SERVICE_UNAVAILABLE`.
 

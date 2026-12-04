@@ -125,6 +125,34 @@ class KeycloakTokenContractIT {
                 .containsEntry("webauthn-authenticator", "hwk");
     }
 
+    /** Session policy (CLAUDE.md decisions 2026-12-04): 1 h maximum, 15 min idle, MFA proof for the session. */
+    @Test
+    void sessionAndTokenLifetimesShouldMatchPolicy() throws Exception {
+        JsonNode realm = get("/admin/realms/furnistore");
+        assertThat(realm.path("ssoSessionMaxLifespan").asInt()).isEqualTo(3600);
+        assertThat(realm.path("ssoSessionIdleTimeout").asInt()).isEqualTo(900);
+        assertThat(realm.path("accessTokenLifespan").asInt()).isEqualTo(300);
+        assertThat(realm.path("revokeRefreshToken").asBoolean()).isTrue();
+        assertThat(realm.path("refreshTokenMaxReuse").asInt()).isZero();
+        assertThat(realm.path("bruteForceProtected").asBoolean()).isTrue();
+
+        JsonNode executions = get("/admin/realms/furnistore/authentication/flows/furnistore%20browser/executions");
+        int amrConfigs = 0;
+        for (JsonNode execution : executions) {
+            if (!execution.hasNonNull("authenticationConfig")) {
+                continue;
+            }
+            JsonNode config = get("/admin/realms/furnistore/authentication/config/"
+                    + execution.path("authenticationConfig").asString()).path("config");
+            if (config.hasNonNull("default.reference.value")) { // skip Keycloak's own non-amr configs
+                amrConfigs++;
+                assertThat(config.path("default.reference.maxAge").asString())
+                        .as("amr validity of " + execution.path("providerId").asString()).isEqualTo("3600");
+            }
+        }
+        assertThat(amrConfigs).as("password, otp and webauthn are tagged").isEqualTo(3);
+    }
+
     private static JsonNode get(String path) throws Exception {
         HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(URI.create(base + path))
                 .header("Authorization", "Bearer " + adminToken).GET().build(), HttpResponse.BodyHandlers.ofString());
