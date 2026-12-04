@@ -72,7 +72,9 @@ server:
   shutdown: graceful
   servlet:
     session:
-      timeout: 30m
+      # Idle timeout; matches the Keycloak SSO idle timeout (15 min). The 1-hour maximum is enforced
+      # by Keycloak: after it, token refresh fails and the gateway ends the session (401).
+      timeout: 15m
       cookie:
         # __Host- prefix: Secure, Path=/, no Domain. HttpOnly + SameSite=Strict (CLAUDE.md security rule 3).
         name: __Host-FS_SESSION

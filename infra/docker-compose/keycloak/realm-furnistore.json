@@ -20,8 +20,8 @@
   "minimumQuickLoginWaitSeconds": 60,
   "quickLoginCheckMilliSeconds": 1000,
   "accessTokenLifespan": 300,
-  "ssoSessionIdleTimeout": 1800,
-  "ssoSessionMaxLifespan": 36000,
+  "ssoSessionIdleTimeout": 900,
+  "ssoSessionMaxLifespan": 3600,
   "revokeRefreshToken": true,
   "refreshTokenMaxReuse": 0,
   "passwordPolicy": "length(12) and upperCase(1) and lowerCase(1) and digits(1) and notUsername and notEmail and passwordHistory(5)",
@@ -1693,35 +1693,35 @@
       "alias": "furnistore-amr-otp",
       "config": {
         "default.reference.value": "otp",
-        "default.reference.maxAge": "36000"
+        "default.reference.maxAge": "3600"
       }
     },
     {
       "alias": "furnistore-amr-webauthn",
       "config": {
         "default.reference.value": "hwk",
-        "default.reference.maxAge": "36000"
+        "default.reference.maxAge": "3600"
       }
     },
     {
       "alias": "furnistore-amr-password",
       "config": {
         "default.reference.value": "pwd",
-        "default.reference.maxAge": "36000"
+        "default.reference.maxAge": "3600"
       }
     },
     {
       "alias": "furnistore-amr-direct-otp",
       "config": {
         "default.reference.value": "otp",
-        "default.reference.maxAge": "36000"
+        "default.reference.maxAge": "3600"
       }
     },
     {
       "alias": "furnistore-amr-direct-password",
       "config": {
         "default.reference.value": "pwd",
-        "default.reference.maxAge": "36000"
+        "default.reference.maxAge": "3600"
       }
     }
   ],
