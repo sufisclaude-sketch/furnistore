@@ -88,6 +88,9 @@ furnistore/
 | Environment | local Docker Compose now; AWS region and residency decided before the AWS move |
 | Other ERDs (catalog, billing, tenant) | drawn at their own steps |
 | E-invoicing | interfaces + stubs in Phase 1; live ZATCA / IRP later |
+| Web logout (2026-12-04) | The web app logs out with a **full-page form POST** to `/logout` (with the CSRF token), never XHR/fetch, so the redirect also ends the Keycloak SSO session |
+| MFA lifetime (2026-12-04) | MFA proof lasts the **whole sign-in session** (10 h max, 30 min idle); no step-up re-authentication for admin actions for now |
+| Role-change delay (2026-12-04) | Permission changes may take **up to 60 s** (access-snapshot cache) until event-based eviction arrives with the Step 3 outbox |
 
 ## Tech stack and pinned versions
 
