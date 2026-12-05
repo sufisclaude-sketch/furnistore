@@ -27,6 +27,11 @@ dependencyManagement {
         mavenBom(bom("spring-modulith-bom"))
         mavenBom(bom("springdoc-bom"))
     }
+    // Security overrides of transitive versions; reasons and versions in libs.versions.toml.
+    dependencies {
+        dependency("at.yawk.lz4:lz4-java:${version("lz4-java")}")
+        dependency("org.xerial.snappy:snappy-java:${version("snappy-java")}")
+    }
 }
 
 tasks.withType<JavaCompile>().configureEach {

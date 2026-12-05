@@ -15,6 +15,10 @@ jacoco = "0.8.16"
 dependency-management = "1.1.7"
 cyclonedx = "3.6.1"
 dependency-check = "13.0.0"
+# Security overrides of transitive versions (kafka-clients 4.4.0, the newest, still pulls the vulnerable
+# ones). Applied to every project in furnistore.java-conventions. Remove when kafka-clients ships them.
+lz4-java = "1.11.4"        # CVE-2026-106451 (HIGH) fixed in 1.11.4; kafka-clients 4.4.0 brings 1.11.2
+snappy-java = "1.1.10.12"  # CVE-2026-93451, CVE-2026-108106 (HIGH) fixed in 1.1.10.9; kafka-clients brings 1.1.10.7
 
 [libraries]
 # Build logic (used by build-logic/ convention plugins)
