@@ -103,7 +103,7 @@ public class TenantAdministration {
     /** A downgrade is refused while the tenant uses more branches or users than the new plan allows. */
     @Transactional
     public TenantService.TenantView changePlan(String planCode) {
-        Tenant tenant = current();
+        Tenant tenant = tenantService.lockCurrent(); // no branch or user can be added while we count
         PlanService.PlanView plan = plans.get(planCode);
         TenantService.Usage usage = tenantService.usage();
         PlanLimits limits = plan.limits();

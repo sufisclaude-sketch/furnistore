@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -49,6 +50,15 @@ class BranchAndSettingsIT extends AbstractTenantServiceIT {
         TestTenant tenant = onboard("STARTER");
         assertProblem(send("POST", "/api/v1/branches/" + tenant.branchId() + "/deactivate", tenant.adminToken(), null),
                 422, "BUSINESS_RULE_VIOLATION");
+    }
+
+    @Test
+    void shouldLetOnlyOneOfConcurrentBranchCreationsTakeTheLastPlaceOfThePlan() throws Exception {
+        TestTenant tenant = onboard("STARTER"); // 2 branches, the first one exists
+        List<Integer> statuses = concurrently(5, i -> send("POST", "/api/v1/branches", tenant.adminToken(),
+                branch("RACE-0" + i, "WAREHOUSE")).statusCode());
+        assertThat(statuses).containsExactlyInAnyOrder(201, 409, 409, 409, 409);
+        assertThat(json(send("GET", "/api/v1/branches", tenant.adminToken(), null), 200)).hasSize(2);
     }
 
     @Test

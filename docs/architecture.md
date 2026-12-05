@@ -330,7 +330,16 @@ sequenceDiagram
 - **No privilege escalation** in tenant administration: a caller can only grant, change or remove
   roles whose permissions they hold, and only for branches in their own scope (tenant-wide
   assignments need a tenant-wide caller). `TENANT_ADMIN` always applies to every branch and the
-  tenant always keeps at least one (409 `LAST_TENANT_ADMIN`).
+  tenant always keeps at least one (409 `LAST_TENANT_ADMIN`). A branch that is unknown, inactive
+  or belongs to another tenant in a role assignment is 422 `BUSINESS_RULE_VIOLATION` ("unknown or
+  inactive branch"), the same answer for all three, so nothing is revealed (decided 2026-12-05).
+- **Who sees which members** (decided 2026-12-05): a caller whose roles cover every branch sees all
+  members of the tenant; a branch-scoped caller (e.g. a branch manager) sees only members holding a
+  role in one of their branches. Everyone else is 404 to them on every `/api/v1/users` endpoint, so
+  tenant-wide staff and deactivated members (no roles left) are managed by all-branches callers.
+- **Plan limits under concurrency**: adding a branch or user locks the tenant row
+  (`select … for update`) in the inserting transaction before counting, so two requests cannot both
+  take the last place; a plan change takes the same lock.
 - A tenant role can never grant platform permissions; `platform:*` comes only from the
   `PLATFORM_SUPER_ADMIN` realm role.
 - Code checks permissions only, through the `authz` bean:

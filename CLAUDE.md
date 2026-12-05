@@ -91,6 +91,11 @@ furnistore/
 | Web logout (2026-12-04) | The web app logs out with a **full-page form POST** to `/logout` (with the CSRF token), never XHR/fetch, so the redirect also ends the Keycloak SSO session |
 | Sign-in session and MFA lifetime (2026-12-04) | A sign-in session lasts **at most 1 hour and ends after 15 minutes idle** (Keycloak SSO session and gateway session). MFA proof lasts the whole session; no step-up re-authentication for admin actions for now |
 | Role-change delay (2026-12-04, updated 2026-12-05) | Permission changes apply **within seconds** (`AccessChanged` events evict every service's access-snapshot cache); **60 s worst case** if Kafka is late (cache expiry) |
+| Who sees which members (2026-12-05) | Callers whose roles cover every branch see all members; **branch-scoped callers see only members holding a role in one of their branches** (others are 404 on every `/api/v1/users` endpoint) |
+| Adding someone who already has an account (2026-12-05) | They get a **Keycloak organization invitation** and join only by accepting it (consent); new or unfinished accounts are added directly and get the set-up e-mail. Links valid 72 h |
+| Plan limits under concurrency (2026-12-05) | Adding a branch or user **locks the tenant row** before counting, so concurrent requests cannot both take the last place |
+| Foreign or inactive branch in a role assignment (2026-12-05) | **422** `BUSINESS_RULE_VIOLATION`, the same for unknown, inactive and another tenant's branch (reveals nothing) |
+| tenant-service `manage-realm` (2026-12-05) | Risk **accepted** (ADR-0002): Keycloak has no organization-only admin role; narrow with fine-grained admin permissions later |
 
 ## Tech stack and pinned versions
 
@@ -204,11 +209,13 @@ uses (`DemoTenantSeeder`).
 2. `POST /api/v1/platform/tenants` with alias, legal name, country (`SA`/`IN`; India needs the
    branch's two-digit GST `stateCode`), plan (`STARTER`/`GROWTH`/`ENTERPRISE`), first branch and
    administrator e-mail. A failed step leaves the tenant `FAILED`: send the same request again.
-3. Open Mailpit (http://localhost:8025): the administrator's e-mail links to Keycloak to set a
-   password, verify the e-mail and enrol TOTP, then returns to the gateway sign-in.
-   `POST /api/v1/platform/tenants/{id}/admin-invite` sends it again or adds another administrator.
-4. The administrator invites staff with `POST /api/v1/users` and assigns roles per branch with
-   `PUT /api/v1/users/{id}/roles`.
+3. Open Mailpit (http://localhost:8025): a new administrator's e-mail links to Keycloak to set a
+   password, verify the e-mail and enrol TOTP, then returns to the gateway sign-in. Someone who
+   already has an account gets "Invitation to join the … organization" instead and joins by
+   following the link. `POST /api/v1/platform/tenants/{id}/admin-invite` sends it again or adds
+   another administrator.
+4. The administrator invites staff with `POST /api/v1/users` (same e-mails as above) and assigns
+   roles per branch with `PUT /api/v1/users/{id}/roles`.
 
 ## Coding conventions
 

@@ -130,7 +130,7 @@ erDiagram
 
 | Rule | Where |
 |---|---|
-| Branch and user counts stay within the plan (`PLAN_LIMIT_REACHED`); a downgrade below current usage is refused | `TenantService.requireCapacityForOneMore`, `TenantAdministration.changePlan` |
+| Branch and user counts stay within the plan (`PLAN_LIMIT_REACHED`), checked under a lock on the tenant row so concurrent requests cannot both take the last place; a downgrade below current usage is refused | `TenantService.reserveCapacityForOneMore`, `TenantAdministration.changePlan` |
 | Deactivated users do not count against the plan; invited ones do | `UserUsage` |
 | The last active branch cannot be deactivated | `BranchService.deactivate` |
 | A new store gets a showroom and a stock room location, a warehouse a stock room | `BranchService.create` |
@@ -138,7 +138,10 @@ erDiagram
 | Built-in roles are read-only; a custom role in use cannot be deleted | `RoleService` |
 | No privilege escalation: grant, change or remove only roles you could hold, in branches you cover | `RoleService` |
 | `TENANT_ADMIN` applies to every branch; at least one remains | `RoleService` (`LAST_TENANT_ADMIN`) |
-| Users cannot deactivate themselves; deactivation revokes all roles and the Keycloak membership | `UserService.deactivate` |
+| A branch in a role assignment must be an active branch of the tenant; otherwise 422, whether it is inactive, unknown or another tenant's | `BranchService.requireActive` |
+| Users cannot deactivate themselves; deactivation revokes all roles, withdraws a pending invitation and ends the Keycloak membership | `UserService.deactivate` |
+| Branch-scoped callers see only members holding a role in one of their branches (others: 404) | `UserService` |
+| An existing account that can sign in is invited to the organization and joins only by accepting; a new or unfinished account becomes a member and gets the set-up e-mail. `invite_sent_at` records either e-mail | `MemberEnrolment` |
 
 ## Onboarding saga
 
@@ -148,8 +151,10 @@ failed step leaves the tenant `FAILED` with `failed_step`; the same request agai
 1. `tenant` row, `PROVISIONING`.
 2. `IDENTITY_ORGANIZATION`: Keycloak organization with attribute `tenant_id`.
 3. `TENANT_SETUP`: settings from the country, first branch and its locations, built-in roles.
-4. `ADMIN_ACCOUNT`: first administrator's account (new, or an existing one reused) and membership.
+4. `ADMIN_ACCOUNT`: first administrator's account. A new account becomes a member of the
+   organization; an existing one that can sign in is reused (keeps its password) and invited.
 5. `ADMIN_MEMBERSHIP`: `tenant_user` and `TENANT_ADMIN` for every branch.
 6. `ACTIVATION`: `ACTIVE`; `TenantChanged(ONBOARDED)`.
-7. Set-up e-mail (set password, verify e-mail, enrol TOTP); failure does not undo onboarding,
+7. Set-up e-mail (set password, verify e-mail, enrol TOTP) for a new account, or the organization
+   invitation for an existing one; failure does not undo onboarding,
    `POST /api/v1/platform/tenants/{id}/admin-invite` sends it again.

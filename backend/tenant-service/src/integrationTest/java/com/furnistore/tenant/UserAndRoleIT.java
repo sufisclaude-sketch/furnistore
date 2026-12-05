@@ -198,6 +198,109 @@ class UserAndRoleIT extends AbstractTenantServiceIT {
         assertThat(texts(permissions, "code")).contains("invoice:void").doesNotContain("platform:tenant:manage");
     }
 
+    @Test
+    void shouldInviteAnExistingAccountWhichJoinsOnlyByAccepting() throws Exception {
+        TestTenant tenant = onboard("STARTER");
+        String organization = identity.organizationOf(tenant.id()).orElseThrow();
+        String email = "works-elsewhere-" + UUID.randomUUID() + "@example.com";
+        UUID existing = identity.existingAccount(email, false);
+
+        JsonNode user = json(send("POST", "/api/v1/users", tenant.adminToken(), invite(email,
+                assignment("CASHIER", tenant.branchId()))), 201);
+        assertThat(user.path("userId").asString()).isEqualTo(existing.toString());
+        assertThat(user.path("status").asString()).isEqualTo("INVITED");
+        assertThat(user.path("inviteSentAt").isNull()).isFalse();
+        assertThat(identity.invitationsSentTo(existing)).isEqualTo(1);
+        assertThat(identity.emailsTo(existing)).as("keeps its password: no set-up e-mail").isEmpty();
+        assertThat(identity.isMember(organization, existing)).isFalse();
+
+        json(send("POST", "/api/v1/users/" + existing + "/resend-invite", tenant.adminToken(), null), 200);
+        assertThat(identity.invitationsSentTo(existing)).isEqualTo(2);
+
+        identity.acceptInvitation(organization, existing);
+        json(send("GET", "/api/v1/me", tenant.token(existing, false), null), 200);
+        assertThat(json(send("GET", "/api/v1/users/" + existing, tenant.adminToken(), null), 200)
+                .path("status").asString()).isEqualTo("ACTIVE");
+        assertProblem(send("POST", "/api/v1/users/" + existing + "/resend-invite", tenant.adminToken(), null),
+                409, "INVALID_USER_STATE");
+    }
+
+    @Test
+    void shouldWithdrawAPendingInvitationOnDeactivationAndInviteAgainOnReactivation() throws Exception {
+        TestTenant tenant = onboard("STARTER");
+        String organization = identity.organizationOf(tenant.id()).orElseThrow();
+        UUID existing = identity.existingAccount("pending-" + UUID.randomUUID() + "@example.com", true);
+        String email = identity.findUser(existing).orElseThrow().email();
+        json(send("POST", "/api/v1/users", tenant.adminToken(), invite(email, assignment("VIEWER", null))), 201);
+        assertThat(identity.hasPendingInvitation(organization, existing)).isTrue();
+
+        json(send("POST", "/api/v1/users/" + existing + "/deactivate", tenant.adminToken(), null), 200);
+        assertThat(identity.hasPendingInvitation(organization, existing)).as("old link stops working").isFalse();
+
+        JsonNode reactivated = json(send("POST", "/api/v1/users/" + existing + "/reactivate", tenant.adminToken(), null), 200);
+        assertThat(reactivated.path("status").asString()).isEqualTo("INVITED");
+        assertThat(identity.hasPendingInvitation(organization, existing)).as("never signed in: invited again").isTrue();
+        assertThat(identity.isMember(organization, existing)).isFalse();
+    }
+
+    @Test
+    void shouldSendTheSetUpEmailToAnAccountThatNeverFinishedSetUp() throws Exception {
+        TestTenant first = onboard("STARTER");
+        TestTenant second = onboard("STARTER");
+        String email = "unfinished-" + UUID.randomUUID() + "@example.com";
+        UUID userId = UUID.fromString(json(send("POST", "/api/v1/users", first.adminToken(),
+                invite(email, assignment("VIEWER", null))), 201).path("userId").asString());
+
+        json(send("POST", "/api/v1/users", second.adminToken(), invite(email, assignment("VIEWER", null))), 201);
+
+        assertThat(identity.invitationsSentTo(userId)).as("cannot sign in yet: no invitation").isZero();
+        assertThat(identity.emailsTo(userId)).hasSize(2);
+        assertThat(identity.isMember(identity.organizationOf(second.id()).orElseThrow(), userId)).isTrue();
+    }
+
+    @Test
+    void shouldShowBranchManagersOnlyTheMembersOfTheirBranches() throws Exception {
+        TestTenant tenant = onboard("GROWTH");
+        UUID jeddah = UUID.fromString(json(send("POST", "/api/v1/branches", tenant.adminToken(),
+                TenantAdministrationIT.branch("JED-01", "STORE")), 201).path("id").asString());
+        json(send("POST", "/api/v1/roles", tenant.adminToken(), role("BRANCH_PEOPLE",
+                List.of("user:read", "user:manage", "role:manage"))), 201);
+        UUID manager = member(tenant, "BRANCH_PEOPLE", tenant.branchId());
+        UUID localCashier = member(tenant, "CASHIER", tenant.branchId());
+        UUID jeddahCashier = member(tenant, "CASHIER", jeddah);
+        UUID tenantWideViewer = member(tenant, "VIEWER", null);
+        String managerToken = tenant.token(manager, true);
+
+        JsonNode visible = json(send("GET", "/api/v1/users", managerToken, null), 200);
+        assertThat(texts(visible.path("items"), "userId"))
+                .containsExactlyInAnyOrder(manager.toString(), localCashier.toString());
+        assertThat(texts(json(send("GET", "/api/v1/users?status=INVITED", managerToken, null), 200).path("items"), "userId"))
+                .containsExactlyInAnyOrder(manager.toString(), localCashier.toString());
+        json(send("GET", "/api/v1/users/" + localCashier, managerToken, null), 200);
+        for (UUID hidden : List.of(jeddahCashier, tenantWideViewer, tenant.adminId())) {
+            assertProblem(send("GET", "/api/v1/users/" + hidden, managerToken, null), 404, "RESOURCE_NOT_FOUND");
+            assertProblem(send("GET", "/api/v1/users/" + hidden + "/roles", managerToken, null), 404, "RESOURCE_NOT_FOUND");
+            assertProblem(send("POST", "/api/v1/users/" + hidden + "/deactivate", managerToken, null), 404, "RESOURCE_NOT_FOUND");
+        }
+
+        JsonNode all = json(send("GET", "/api/v1/users", tenant.adminToken(), null), 200);
+        assertThat(texts(all.path("items"), "userId")).contains(jeddahCashier.toString(), tenantWideViewer.toString(),
+                tenant.adminId().toString());
+    }
+
+    @Test
+    void shouldLetOnlyOneOfConcurrentInvitationsTakeTheLastPlaceOfThePlan() throws Exception {
+        TestTenant tenant = onboard("STARTER"); // 10 users, the admin is one
+        for (int i = 0; i < 8; i++) {
+            member(tenant, "VIEWER", null);
+        }
+        List<Integer> statuses = concurrently(4, i -> send("POST", "/api/v1/users", tenant.adminToken(),
+                invite("race-" + i + "-" + UUID.randomUUID() + "@example.com", assignment("VIEWER", null))).statusCode());
+        assertThat(statuses).containsExactlyInAnyOrder(201, 409, 409, 409);
+        assertThat(json(send("GET", "/api/v1/tenant", tenant.adminToken(), null), 200)
+                .path("usage").path("users").asLong()).isEqualTo(10);
+    }
+
     private static Map<String, Object> invite(String email, Map<String, Object> role) {
         return Map.of("email", email, "firstName", "Layla", "lastName", "Al-Harbi", "roles", List.of(role));
     }

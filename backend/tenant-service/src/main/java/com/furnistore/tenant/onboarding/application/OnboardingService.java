@@ -6,21 +6,20 @@ import com.furnistore.commons.core.id.UuidV7;
 import com.furnistore.tenant.branch.application.BranchService;
 import com.furnistore.tenant.identity.application.IdentityProviderException;
 import com.furnistore.tenant.identity.application.IdentityProviderPort;
-import com.furnistore.tenant.identity.application.IdentityProviderPort.RequiredAction;
 import com.furnistore.tenant.shared.application.TenantScopes;
 import com.furnistore.tenant.shared.domain.TenantServiceErrorCode;
 import com.furnistore.tenant.tenant.application.TenantAdministration;
 import com.furnistore.tenant.tenant.application.TenantService;
 import com.furnistore.tenant.tenant.domain.Country;
 import com.furnistore.tenant.tenant.domain.TenantStatus;
+import com.furnistore.tenant.user.application.MemberEnrolment;
+import com.furnistore.tenant.user.application.MemberEnrolment.Enrolment;
 import com.furnistore.tenant.user.application.UserService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-import java.util.EnumSet;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -32,12 +31,13 @@ import java.util.UUID;
  *   <li>{@code IDENTITY_ORGANIZATION}: Keycloak organization carrying the {@code tenant_id} attribute;</li>
  *   <li>{@code TENANT_SETUP}: settings from the country, first branch with its locations, built-in roles;</li>
  *   <li>{@code ADMIN_ACCOUNT}: the first administrator's account (created, or an existing one reused)
- *       and organization membership;</li>
+ *       and organization membership (new account) or a pending invitation (existing account);</li>
  *   <li>{@code ADMIN_MEMBERSHIP}: tenant member with the TENANT_ADMIN role for every branch;</li>
  *   <li>{@code ACTIVATION}: status ACTIVE, {@code TenantChanged(ONBOARDED)} published.</li>
  * </ol>
- * A failed step leaves the tenant FAILED with the step name. The set-up e-mail goes out last and does
- * not fail the onboarding; the platform administrator can send it again.
+ * A failed step leaves the tenant FAILED with the step name. The set-up e-mail (new account) or the
+ * invitation (existing account) goes out last and does not fail the onboarding; the platform
+ * administrator can send it again.
  *
  * <p>Not transactional itself: each step runs its own transaction inside the new tenant's context.
  */
@@ -51,14 +51,16 @@ public class OnboardingService {
     private final OnboardingSetup setup;
     private final UserService users;
     private final IdentityProviderPort identity;
+    private final MemberEnrolment enrolment;
 
     public OnboardingService(TenantService tenants, TenantAdministration administration, OnboardingSetup setup,
-                             UserService users, IdentityProviderPort identity) {
+                             UserService users, IdentityProviderPort identity, MemberEnrolment enrolment) {
         this.tenants = tenants;
         this.administration = administration;
         this.setup = setup;
         this.users = users;
         this.identity = identity;
+        this.enrolment = enrolment;
     }
 
     public record AdminUser(String email, String firstName, String lastName) {
@@ -73,7 +75,8 @@ public class OnboardingService {
     }
 
     /**
-     * @param setupEmailSent false if no e-mail was needed (an existing account with nothing to set up) or
+     * @param setupEmailSent whether the set-up e-mail or the invitation went out; false if none was
+     *                       needed (already a member with nothing to set up) or
      *                       it could not be sent (send it again with the admin-invite endpoint)
      */
     public record OnboardingResult(TenantService.TenantView tenant, UUID adminUserId, boolean setupEmailSent) {
@@ -95,7 +98,7 @@ public class OnboardingService {
             TenantScopes.runIn(tenantId, () -> setup.prepare(command.country(), command.firstBranch()));
 
             step = "ADMIN_ACCOUNT";
-            AdminAccount admin = ensureAdminAccount(organizationId, command.admin());
+            Enrolment admin = ensureAdminAccount(organizationId, command.admin());
 
             step = "ADMIN_MEMBERSHIP";
             TenantScopes.runIn(tenantId, () -> users.addFirstAdmin(admin.userId(), command.admin().displayName()));
@@ -103,7 +106,7 @@ public class OnboardingService {
             step = "ACTIVATION";
             TenantScopes.runIn(tenantId, administration::activate);
 
-            boolean sent = sendSetupEmail(tenantId, admin);
+            boolean sent = sendSetupEmail(tenantId, organizationId, admin);
             log.info("Tenant {} onboarded", tenantId);
             return new OnboardingResult(tenants.get(tenantId), admin.userId(), sent);
         } catch (RuntimeException e) {
@@ -131,9 +134,10 @@ public class OnboardingService {
         if (tenant.status() != TenantStatus.ACTIVE || tenant.idpOrganizationId() == null) {
             throw new DomainException(TenantServiceErrorCode.INVALID_TENANT_STATE, "The tenant is not active");
         }
-        AdminAccount admin = ensureAdminAccount(tenant.idpOrganizationId(), adminUser);
+        String organizationId = tenant.idpOrganizationId();
+        Enrolment admin = ensureAdminAccount(organizationId, adminUser);
         TenantScopes.runIn(tenantId, () -> users.addFirstAdmin(admin.userId(), adminUser.displayName()));
-        boolean sent = sendSetupEmail(tenantId, admin);
+        boolean sent = sendSetupEmail(tenantId, organizationId, admin);
         return new OnboardingResult(tenants.get(tenantId), admin.userId(), sent);
     }
 
@@ -154,39 +158,26 @@ public class OnboardingService {
         return tenant.id();
     }
 
-    private record AdminAccount(UUID userId, Set<RequiredAction> pendingActions) {
+    /**
+     * Administrators always need a second factor. A new account becomes a member and gets the set-up
+     * e-mail; an existing account that can sign in keeps its password and gets an organization
+     * invitation instead (see {@link MemberEnrolment}).
+     */
+    private Enrolment ensureAdminAccount(String organizationId, AdminUser admin) {
+        IdentityProviderPort.IdentityUser account = enrolment.account(admin.email(), admin.firstName(),
+                admin.lastName(), true);
+        return enrolment.prepare(organizationId, account, true);
     }
 
-    /** Administrators always need a second factor. A reused account keeps its password. */
-    private AdminAccount ensureAdminAccount(String organizationId, AdminUser admin) {
-        Set<RequiredAction> newAccount = EnumSet.allOf(RequiredAction.class);
-        IdentityProviderPort.IdentityUser account = identity.ensureUser(new IdentityProviderPort.NewIdentityUser(
-                admin.email(), admin.firstName(), admin.lastName(), newAccount));
-        Set<RequiredAction> pending = EnumSet.noneOf(RequiredAction.class);
-        if (account.created()) {
-            pending.addAll(newAccount);
-        } else {
-            identity.findUser(account.id()).filter(profile -> !profile.emailVerified())
-                    .ifPresent(profile -> pending.addAll(EnumSet.of(RequiredAction.UPDATE_PASSWORD, RequiredAction.VERIFY_EMAIL)));
-            if (!identity.hasSecondFactor(account.id())) {
-                pending.add(RequiredAction.CONFIGURE_TOTP);
-                identity.requireActions(account.id(), EnumSet.of(RequiredAction.CONFIGURE_TOTP));
-            }
-        }
-        identity.addMember(organizationId, account.id());
-        return new AdminAccount(account.id(), pending);
-    }
-
-    private boolean sendSetupEmail(UUID tenantId, AdminAccount admin) {
-        if (admin.pendingActions().isEmpty()) {
-            return false;
-        }
+    private boolean sendSetupEmail(UUID tenantId, String organizationId, Enrolment admin) {
         try {
-            identity.sendSetupEmail(admin.userId(), admin.pendingActions());
+            if (!enrolment.deliver(organizationId, admin)) {
+                return false;
+            }
             TenantScopes.runIn(tenantId, () -> users.markInviteSent(admin.userId()));
             return true;
         } catch (IdentityProviderException e) {
-            log.warn("Set-up e-mail for the administrator of tenant {} not sent: {}", tenantId, e.getMessage());
+            log.warn("E-mail to the administrator of tenant {} not sent: {}", tenantId, e.getMessage());
             return false;
         }
     }

@@ -94,7 +94,7 @@ class OnboardingIT extends AbstractTenantServiceIT {
     }
 
     @Test
-    void shouldReuseAnExistingAccountWithoutResettingItsPassword() throws Exception {
+    void shouldInviteAnExistingAccountInsteadOfAddingItWithoutConsent() throws Exception {
         String email = "owner-" + UUID.randomUUID() + "@example.com";
         UUID existing = identity.existingAccount(email, true);
         String alias = uniqueAlias();
@@ -102,22 +102,30 @@ class OnboardingIT extends AbstractTenantServiceIT {
         JsonNode result = json(send("POST", "/api/v1/platform/tenants", platformToken(),
                 onboardingRequest(alias, Country.SA, "STARTER", email)), 201);
 
+        UUID tenantId = UUID.fromString(result.path("tenant").path("id").asString());
+        String organization = identity.organizationOf(tenantId).orElseThrow();
         assertThat(result.path("adminUserId").asString()).isEqualTo(existing.toString());
-        assertThat(result.path("setupEmailSent").asBoolean()).as("nothing to set up").isFalse();
-        assertThat(identity.emailsTo(existing)).isEmpty();
+        assertThat(result.path("setupEmailSent").asBoolean()).as("invitation sent").isTrue();
+        assertThat(identity.emailsTo(existing)).as("keeps its password: no set-up e-mail").isEmpty();
+        assertThat(identity.invitationsSentTo(existing)).isEqualTo(1);
+        assertThat(identity.isMember(organization, existing)).as("member only after accepting").isFalse();
+
+        identity.acceptInvitation(organization, existing);
+        assertThat(identity.isMember(organization, existing)).isTrue();
     }
 
     @Test
-    void shouldAskAnExistingAdminWithoutSecondFactorToEnrolOne() throws Exception {
+    void shouldAskAnExistingAdminWithoutSecondFactorToEnrolOneWhenAccepting() throws Exception {
         String email = "owner-" + UUID.randomUUID() + "@example.com";
         UUID existing = identity.existingAccount(email, false);
 
         json(send("POST", "/api/v1/platform/tenants", platformToken(),
                 onboardingRequest(uniqueAlias(), Country.SA, "STARTER", email)), 201);
 
-        assertThat(identity.emailsTo(existing)).singleElement()
-                .satisfies(sent -> assertThat(sent.actions()).containsExactly(RequiredAction.CONFIGURE_TOTP));
+        assertThat(identity.invitationsSentTo(existing)).isEqualTo(1);
+        assertThat(identity.emailsTo(existing)).isEmpty();
         assertThat(identity.account(email).map(FakeIdentityProvider.Account::requiredActions).orElseThrow())
+                .as("asked at the sign-in that accepts the invitation")
                 .contains(RequiredAction.CONFIGURE_TOTP);
     }
 
