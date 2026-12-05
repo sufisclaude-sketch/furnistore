@@ -73,7 +73,8 @@ final class OnboardingDtos {
     record OnboardingResponse(
             TenantDtos.PlatformTenantResponse tenant,
             @Schema(description = "The administrator's user id", example = "0193a0c0-0000-7000-8000-0000000000ad") UUID adminUserId,
-            @Schema(description = "False if no e-mail was needed or sending failed (send it again with admin-invite)",
+            @Schema(description = "Set-up e-mail (new account) or invitation (existing account) sent; false if "
+                    + "none was needed or sending failed (send it again with admin-invite)",
                     example = "true") boolean setupEmailSent) {
 
         static OnboardingResponse of(OnboardingService.OnboardingResult result) {

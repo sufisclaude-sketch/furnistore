@@ -137,6 +137,12 @@ public class RoleService {
         roles.flush();
     }
 
+    /** Users holding at least one role limited to one of {@code branchIds} (branch-scoped visibility). */
+    @Transactional(readOnly = true)
+    public Set<UUID> userIdsInBranches(Set<UUID> branchIds) {
+        return branchIds.isEmpty() ? Set.of() : Set.copyOf(userRoles.findUserIdsInBranches(branchIds));
+    }
+
     @Transactional(readOnly = true)
     public List<Assignment> assignmentsOf(UUID userId) {
         Map<UUID, TenantRole> byId = rolesById();

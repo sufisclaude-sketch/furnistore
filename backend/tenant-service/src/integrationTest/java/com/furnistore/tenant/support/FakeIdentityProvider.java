@@ -16,8 +16,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * In-memory identity provider for integration tests: organizations, accounts, memberships, second
- * factors and sent set-up e-mails, plus injected failures. The real Keycloak adapter is tested
+ * In-memory identity provider for integration tests: organizations, accounts, memberships,
+ * invitations, second factors and sent set-up e-mails, plus injected failures. The real Keycloak adapter is tested
  * against Keycloak itself in {@code KeycloakIdentityProviderIT}. A component in the test source set, so
  * component scanning puts it in every tenant-service test context, ahead of the real adapter.
  */
@@ -38,6 +38,8 @@ public class FakeIdentityProvider implements IdentityProviderPort {
     private final Set<UUID> secondFactors = ConcurrentHashMap.newKeySet();
     private final List<SentEmail> emails = java.util.Collections.synchronizedList(new ArrayList<>());
     private final Map<String, Integer> failures = new ConcurrentHashMap<>();
+    private final Map<String, Set<UUID>> invitations = new ConcurrentHashMap<>();
+    private final List<UUID> invitationsSent = java.util.Collections.synchronizedList(new ArrayList<>());
 
     /** The next {@code times} calls of {@code method} fail as if the provider were down. */
     public void failNext(String method, int times) {
@@ -58,8 +60,52 @@ public class FakeIdentityProvider implements IdentityProviderPort {
         return Optional.ofNullable(organizations.get(tenantId));
     }
 
+    @Override
     public boolean isMember(String organizationId, UUID userId) {
+        maybeFail("isMember");
         return members.getOrDefault(organizationId, Set.of()).contains(userId);
+    }
+
+    /** Invitation e-mails sent to the user (each send or resend counts). */
+    public long invitationsSentTo(UUID userId) {
+        synchronized (invitationsSent) {
+            return invitationsSent.stream().filter(userId::equals).count();
+        }
+    }
+
+    public boolean hasPendingInvitation(String organizationId, UUID userId) {
+        return invitations.getOrDefault(organizationId, Set.of()).contains(userId);
+    }
+
+    /** The person follows the link in the invitation e-mail. */
+    public void acceptInvitation(String organizationId, UUID userId) {
+        if (!invitations.getOrDefault(organizationId, ConcurrentHashMap.newKeySet()).remove(userId)) {
+            throw new IllegalStateException("No pending invitation");
+        }
+        members.computeIfAbsent(organizationId, id -> ConcurrentHashMap.newKeySet()).add(userId);
+    }
+
+    /** Marks a created account as set up (password set, e-mail verified), as after the set-up e-mail. */
+    public void completeSetUp(UUID userId) {
+        accountsByEmail.replaceAll((email, a) -> a.id().equals(userId)
+                ? new Account(a.id(), a.email(), a.firstName(), a.lastName(), EnumSet.noneOf(RequiredAction.class), true)
+                : a);
+    }
+
+    @Override
+    public void inviteToOrganization(String organizationId, UUID userId) {
+        maybeFail("inviteToOrganization");
+        invitations.computeIfAbsent(organizationId, id -> ConcurrentHashMap.newKeySet()).add(userId);
+        invitationsSent.add(userId);
+    }
+
+    @Override
+    public void cancelInvitation(String organizationId, UUID userId) {
+        maybeFail("cancelInvitation");
+        invitations.computeIfPresent(organizationId, (id, invited) -> {
+            invited.remove(userId);
+            return invited;
+        });
     }
 
     public Optional<Account> account(String email) {
@@ -113,7 +159,7 @@ public class FakeIdentityProvider implements IdentityProviderPort {
     @Override
     public void removeMember(String organizationId, UUID userId) {
         maybeFail("removeMember");
-        members.getOrDefault(organizationId, Set.of()).remove(userId);
+        members.getOrDefault(organizationId, ConcurrentHashMap.newKeySet()).remove(userId);
     }
 
     @Override

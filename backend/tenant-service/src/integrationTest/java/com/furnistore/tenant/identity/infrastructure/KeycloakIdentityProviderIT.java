@@ -15,6 +15,7 @@ import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.MountableFile;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -25,9 +26,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -61,7 +67,8 @@ class KeycloakIdentityProviderIT {
             .withEnv("KC_DEV_DEMO_PASSWORD", "Fs9-Demo-It-Test-1")
             .withCopyFileToContainer(MountableFile.forHostPath(REALM), "/opt/keycloak/data/import/realm-furnistore.json")
             .withExposedPorts(8080)
-            .waitingFor(Wait.forHttp("/realms/furnistore").forPort(8080).withStartupTimeout(Duration.ofMinutes(4)));
+            // 6 minutes: start-dev rebuilds on every start, slow when Docker shares 4 GB with other containers
+            .waitingFor(Wait.forHttp("/realms/furnistore").forPort(8080).withStartupTimeout(Duration.ofMinutes(6)));
 
     static String base;
     static KeycloakIdentityProvider provider;
@@ -171,6 +178,167 @@ class KeycloakIdentityProviderIT {
             assertThat(org.alias()).isEqualTo(alias);
             assertThat(org.tenantId()).isEqualTo(tenant);
         });
+    }
+
+    /**
+     * An existing account (e-mail verified, e.g. someone who works for another tenant) is invited; a
+     * second invite resends it (Keycloak would answer 409 to a duplicate) and voids the first link;
+     * following the latest link joins the organization and lands on the FurniStore sign-in.
+     */
+    @Test
+    void shouldInviteAnExistingAccountWhichJoinsByFollowingTheLatestLink() throws Exception {
+        UUID tenant = UUID.randomUUID();
+        String alias = "inv-" + tenant.toString().substring(0, 8);
+        String organization = provider.ensureOrganization(tenant, alias, "Invitation Test Furniture");
+        String email = alias + "@example.com";
+        UUID user = verifiedAccount(email);
+
+        provider.inviteToOrganization(organization, user);
+        provider.inviteToOrganization(organization, user);
+
+        assertThat(provider.isMember(organization, user)).isFalse();
+        JsonNode invitations = adminGet("/admin/realms/furnistore/organizations/" + organization + "/invitations");
+        assertThat(invitations).singleElement().satisfies(invitation -> {
+            assertThat(invitation.path("status").asString()).isEqualTo("PENDING");
+            assertThat(invitation.path("expiresAt").asLong() - invitation.path("sentDate").asLong())
+                    .as("72 hours, as the set-up e-mail").isEqualTo(72 * 3600);
+        });
+        List<String> links = invitationLinks(email, 2);
+        assertThat(new Browser().get(links.getLast()).body()).contains("no longer valid"); // the first, oldest mail
+
+        Browser browser = new Browser();
+        String confirmation = browser.open(links.getFirst());
+        assertThat(confirmation).contains("You are about to join");
+        HttpResponse<String> joined = browser.get(joinLink(confirmation));
+        assertThat(joined.statusCode()).as(joined.body()).isEqualTo(302);
+        assertThat(joined.headers().firstValue("Location")).hasValue("http://localhost:8080/oauth2/authorization/keycloak");
+        assertThat(provider.isMember(organization, user)).isTrue();
+        assertThat(adminGet("/admin/realms/furnistore/organizations/" + organization + "/invitations")).isEmpty();
+    }
+
+    @Test
+    void shouldWithdrawAnInvitationSoItsLinkStopsWorking() throws Exception {
+        UUID tenant = UUID.randomUUID();
+        String alias = "wd-" + tenant.toString().substring(0, 8);
+        String organization = provider.ensureOrganization(tenant, alias, "Withdrawn Test Furniture");
+        String email = alias + "@example.com";
+        UUID user = verifiedAccount(email);
+        provider.inviteToOrganization(organization, user);
+
+        provider.cancelInvitation(organization, user);
+        provider.cancelInvitation(organization, user);
+
+        assertThat(new Browser().get(invitationLinks(email, 1).getFirst()).body()).contains("no longer valid");
+        assertThat(provider.isMember(organization, user)).isFalse();
+    }
+
+    @Test
+    void shouldPointOlderOrganizationsAtTheSignInSoAcceptedInvitationsLandThere() throws Exception {
+        UUID tenant = UUID.randomUUID();
+        String alias = "red-" + tenant.toString().substring(0, 8);
+        String organization = provider.ensureOrganization(tenant, alias, "Redirect Test Furniture");
+        String path = "/admin/realms/furnistore/organizations/" + organization;
+        assertThat(adminGet(path).path("redirectUrl").asString()).isEqualTo("http://localhost:8080/oauth2/authorization/keycloak");
+
+        JsonNode older = adminGet(path);
+        ((ObjectNode) older).remove("redirectUrl");
+        adminCall("PUT", path, adminToken(), JSON.writeValueAsString(older));
+        assertThat(adminGet(path).path("redirectUrl").asString("")).isEmpty();
+
+        assertThat(provider.ensureOrganization(tenant, alias, "Redirect Test Furniture")).isEqualTo(organization);
+        assertThat(adminGet(path).path("redirectUrl").asString()).isEqualTo("http://localhost:8080/oauth2/authorization/keycloak");
+    }
+
+    /** An account that can already sign in (verified e-mail), as for someone working for another tenant. */
+    private static UUID verifiedAccount(String email) throws Exception {
+        UUID user = provider.ensureUser(new NewIdentityUser(email, "Reem", "Al-Otaibi",
+                EnumSet.noneOf(RequiredAction.class))).id();
+        adminCall("PUT", "/admin/realms/furnistore/users/" + user, adminToken(), "{\"emailVerified\": true}");
+        return user;
+    }
+
+    /** Invitation links e-mailed to {@code email}, newest first, once {@code expected} have arrived. */
+    private static List<String> invitationLinks(String email, int expected) throws Exception {
+        String mailpit = "http://" + MAILPIT.getHost() + ":" + MAILPIT.getMappedPort(8025);
+        Instant deadline = Instant.now().plusSeconds(30);
+        while (true) {
+            JsonNode found = JSON.readTree(HTTP.send(HttpRequest.newBuilder(URI.create(mailpit + "/api/v1/search?query="
+                    + URLEncoder.encode("to:" + email, StandardCharsets.UTF_8))).GET().build(),
+                    HttpResponse.BodyHandlers.ofString()).body());
+            List<String> links = new ArrayList<>();
+            for (JsonNode message : found.path("messages")) { // newest first
+                assertThat(message.path("Subject").asString()).contains("Invitation to join");
+                String text = JSON.readTree(HTTP.send(HttpRequest.newBuilder(URI.create(mailpit + "/api/v1/message/"
+                        + message.path("ID").asString())).GET().build(), HttpResponse.BodyHandlers.ofString()).body())
+                        .path("Text").asString();
+                Matcher link = ACTION_LINK.matcher(text);
+                assertThat(link.find()).as(text).isTrue();
+                links.add(link.group());
+            }
+            if (links.size() >= expected || Instant.now().isAfter(deadline)) {
+                assertThat(links).hasSize(expected);
+                return links;
+            }
+            Thread.sleep(500);
+        }
+    }
+
+    private static final Pattern ACTION_LINK =
+            Pattern.compile("https?://\\S+/login-actions/action-token\\?key=[A-Za-z0-9._-]+");
+    private static final Pattern JOIN_HREF =
+            Pattern.compile("href=\"(https?://[^\"]+/login-actions/action-token\\?[^\"]+)\"");
+
+    private static String joinLink(String confirmationPage) {
+        Matcher href = JOIN_HREF.matcher(confirmationPage);
+        assertThat(href.find()).as("join link on the confirmation page").isTrue();
+        return href.group(1).replace("&amp;", "&");
+    }
+
+    /**
+     * A browser that keeps Keycloak's session cookies and does not follow redirects. Cookies are kept
+     * by name only: Java's {@code CookieManager} drops Keycloak's {@code Secure} cookies over plain
+     * http to localhost, which a real browser accepts for localhost.
+     */
+    private static final class Browser {
+
+        private final HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
+                .connectTimeout(Duration.ofSeconds(10)).build();
+        private final Map<String, String> cookies = new LinkedHashMap<>();
+
+        HttpResponse<String> get(String url) throws Exception {
+            HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url)).GET();
+            if (!cookies.isEmpty()) {
+                request.header("Cookie", cookies.entrySet().stream().map(c -> c.getKey() + "=" + c.getValue())
+                        .collect(Collectors.joining("; ")));
+            }
+            HttpResponse<String> response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+            for (String header : response.headers().allValues("Set-Cookie")) {
+                String pair = header.split(";", 2)[0];
+                int equals = pair.indexOf('=');
+                if (equals > 0) {
+                    cookies.put(pair.substring(0, equals).trim(), pair.substring(equals + 1).trim());
+                }
+            }
+            return response;
+        }
+
+        String open(String url) throws Exception {
+            HttpResponse<String> response = get(url);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            return response.body();
+        }
+    }
+
+    private static String adminToken() throws Exception {
+        return form(base + "/realms/master/protocol/openid-connect/token", Map.of("client_id", "admin-cli",
+                "grant_type", "password", "username", "admin", "password", "admin")).path("access_token").asString();
+    }
+
+    private static JsonNode adminGet(String path) throws Exception {
+        HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(URI.create(base + path))
+                .header("Authorization", "Bearer " + adminToken()).GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as("GET " + path + " " + response.body()).isEqualTo(200);
+        return JSON.readTree(response.body());
     }
 
     private static void adminCall(String method, String path, String token, String body) throws Exception {

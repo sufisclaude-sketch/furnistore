@@ -14,6 +14,7 @@ import com.furnistore.tenant.tenant.domain.TenantRepository;
 import com.furnistore.tenant.tenant.domain.TenantStatus;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
@@ -89,10 +90,35 @@ public class TenantService {
         return new Usage(counts);
     }
 
-    /** Fails with 409 PLAN_LIMIT_REACHED if one more {@code resource} would exceed the plan. */
+    /**
+     * Early check, without a lock, that one more {@code resource} fits the plan: fails fast before slow
+     * work such as creating an identity-provider account. Not a guarantee; the writing transaction
+     * must still call {@link #reserveCapacityForOneMore}.
+     */
     @Transactional(readOnly = true)
-    public void requireCapacityForOneMore(UsageCounter.Resource resource) {
-        PlanLimits limits = plans.get(requireCurrent().getPlanId()).limits();
+    public void checkCapacityForOneMore(UsageCounter.Resource resource) {
+        requireFits(requireCurrent(), resource);
+    }
+
+    /**
+     * Fails with 409 PLAN_LIMIT_REACHED if one more {@code resource} would exceed the plan. Locks the
+     * tenant row ({@code select ... for update}) until the calling transaction ends, so two requests
+     * cannot both see room for the last branch or user; call it in the transaction that inserts.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void reserveCapacityForOneMore(UsageCounter.Resource resource) {
+        requireFits(lockCurrent(), resource);
+    }
+
+    /** Locks the current tenant's row until the calling transaction ends (plan changes, additions). */
+    @Transactional(propagation = Propagation.MANDATORY)
+    Tenant lockCurrent() {
+        return tenants.findForUpdateById(TenantContext.require().tenantId())
+                .orElseThrow(() -> new ResourceNotFoundException("Tenant"));
+    }
+
+    private void requireFits(Tenant tenant, UsageCounter.Resource resource) {
+        PlanLimits limits = plans.get(tenant.getPlanId()).limits();
         Integer limit = resource == UsageCounter.Resource.BRANCHES ? limits.maxBranches() : limits.maxUsers();
         long used = usage().of(resource);
         if (!PlanLimits.fits(limit, used + 1)) {

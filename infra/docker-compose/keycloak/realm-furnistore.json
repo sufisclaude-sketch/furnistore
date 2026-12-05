@@ -22,6 +22,7 @@
   "accessTokenLifespan": 300,
   "ssoSessionIdleTimeout": 900,
   "ssoSessionMaxLifespan": 3600,
+  "actionTokenGeneratedByAdminLifespan": 259200,
   "revokeRefreshToken": true,
   "refreshTokenMaxReuse": 0,
   "passwordPolicy": "length(12) and upperCase(1) and lowerCase(1) and digits(1) and notUsername and notEmail and passwordHistory(5)",
@@ -1948,6 +1949,7 @@
       "alias": "demo-furniture",
       "enabled": true,
       "description": "Local development tenant (tenant-service seeds the tenant, branches and roles in the 'local' profile)",
+      "redirectUrl": "http://localhost:8080/oauth2/authorization/keycloak",
       "attributes": {
         "tenant_id": [
           "0193a0c0-0000-7000-8000-000000000001"

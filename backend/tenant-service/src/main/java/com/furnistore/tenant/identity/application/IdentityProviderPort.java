@@ -30,6 +30,19 @@ public interface IdentityProviderPort {
     /** Removes the user from the organization (no-op if not a member). The user account stays. */
     void removeMember(String organizationId, UUID userId);
 
+    /** The user is a member of the organization. */
+    boolean isMember(String organizationId, UUID userId);
+
+    /**
+     * E-mails an existing account an invitation to join the organization; the user becomes a member
+     * only by accepting it. A pending invitation is sent again with a fresh expiry, an expired one is
+     * replaced, so the latest e-mail always holds the only valid link.
+     */
+    void inviteToOrganization(String organizationId, UUID userId);
+
+    /** Withdraws any invitation of the user to the organization; its link stops working (no-op if none). */
+    void cancelInvitation(String organizationId, UUID userId);
+
     /** The user has enrolled a second factor (TOTP or passkey). */
     boolean hasSecondFactor(UUID userId);
 

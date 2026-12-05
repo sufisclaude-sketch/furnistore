@@ -35,8 +35,10 @@ class PlatformOnboardingController {
     @PreAuthorize("@authz.can('platform:tenant:manage')")
     @Operation(summary = "Onboard a tenant", description = """
             Creates the tenant, its sign-in organization, settings for the country, the first branch, the \
-            built-in roles and the first administrator, who gets an e-mail to set a password and enrol a second \
-            factor. If a step fails the tenant is left FAILED with the step name: send the same request again \
+            built-in roles and the first administrator. A new account gets an e-mail to set a password and enrol \
+            a second factor; someone who already has an account (they work for another company) gets an \
+            invitation to join instead and becomes a member by accepting it. If a step fails the tenant is left \
+            FAILED with the step name: send the same request again \
             (same alias) to resume. Needs MFA.""")
     @ApiResponse(responseCode = "201", description = "Tenant active")
     @ApiResponse(responseCode = "409", description = "Alias taken (TENANT_ALIAS_TAKEN)")
@@ -48,8 +50,9 @@ class PlatformOnboardingController {
     @PostMapping("/{tenantId}/admin-invite")
     @PreAuthorize("@authz.can('platform:tenant:manage')")
     @Operation(summary = "Invite a tenant administrator", description = """
-            Makes the person a TENANT_ADMIN of an active tenant and sends the set-up e-mail: to replace an \
-            administrator who left, or to send the first administrator's e-mail again. Needs MFA.""")
+            Makes the person a TENANT_ADMIN of an active tenant and sends the set-up e-mail (new account) or \
+            the invitation (existing account): to replace an administrator who left, or to send the first \
+            administrator's e-mail again. Needs MFA.""")
     @ApiResponse(responseCode = "200", description = "Administrator invited")
     @ApiResponse(responseCode = "409", description = "Tenant not active (INVALID_TENANT_STATE)")
     OnboardingDtos.OnboardingResponse inviteAdmin(@PathVariable UUID tenantId,

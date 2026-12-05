@@ -17,10 +17,12 @@ import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -61,12 +63,19 @@ class KeycloakIdentityProvider implements IdentityProviderPort {
 
     @Override
     public String ensureOrganization(UUID tenantId, String alias, String name) {
-        return call("create the organization", () -> findOrganization(tenantId).orElseGet(() -> {
+        return call("create the organization", () -> {
+            Optional<String> existing = findOrganization(tenantId);
+            if (existing.isPresent()) {
+                ensureRedirect(existing.get());
+                return existing.get();
+            }
             Map<String, Object> organization = new LinkedHashMap<>();
             organization.put("name", name + " (" + alias + ")");
             organization.put("alias", alias);
             organization.put("enabled", true);
             organization.put("description", name);
+            // Where accepting an invitation lands: the FurniStore sign-in.
+            organization.put("redirectUrl", properties.actionsRedirectUri().toString());
             organization.put("attributes", Map.of("tenant_id", List.of(tenantId.toString())));
             try {
                 return idFrom(client.post().uri(admin("/organizations")).headers(this::auth)
@@ -76,7 +85,19 @@ class KeycloakIdentityProvider implements IdentityProviderPort {
                 // Created concurrently by a retry, or the alias belongs to another tenant.
                 return findOrganization(tenantId).orElseThrow(() -> e);
             }
-        }));
+        });
+    }
+
+    /** Organizations made before invitations existed get the FurniStore sign-in as their redirect. */
+    private void ensureRedirect(String organizationId) {
+        String redirect = properties.actionsRedirectUri().toString();
+        JsonNode organization = client.get().uri(admin("/organizations/{org}"), organizationId).headers(this::auth)
+                .retrieve().body(JsonNode.class);
+        if (organization instanceof ObjectNode editable && !redirect.equals(editable.path("redirectUrl").asString(""))) {
+            editable.put("redirectUrl", redirect);
+            client.put().uri(admin("/organizations/{org}"), organizationId).headers(this::auth)
+                    .contentType(MediaType.APPLICATION_JSON).body(editable).retrieve().toBodilessEntity();
+        }
     }
 
     @Override
@@ -168,6 +189,84 @@ class KeycloakIdentityProvider implements IdentityProviderPort {
             }
             return null;
         });
+    }
+
+    @Override
+    public boolean isMember(String organizationId, UUID userId) {
+        return call("check the organization membership", () -> {
+            try {
+                client.get().uri(admin("/organizations/{org}/members/{user}"), organizationId, userId)
+                        .headers(this::auth).retrieve().toBodilessEntity();
+                return true;
+            } catch (HttpClientErrorException.NotFound e) {
+                return false;
+            }
+        });
+    }
+
+    /**
+     * Keycloak keeps one invitation per e-mail: a second {@code invite-existing-user} answers 409 (and
+     * may still send a mail), so a pending invitation is resent instead. Resending replaces it with a
+     * new one; the previous link stops working.
+     */
+    @Override
+    public void inviteToOrganization(String organizationId, UUID userId) {
+        call("invite the user to the organization", () -> {
+            boolean resent = false;
+            for (JsonNode invitation : invitations(organizationId, userId)) {
+                String id = invitation.path("id").asString();
+                if (!resent && "PENDING".equals(invitation.path("status").asString())) {
+                    client.post().uri(admin("/organizations/{org}/invitations/{id}/resend"), organizationId, id)
+                            .headers(this::auth).retrieve().toBodilessEntity();
+                    resent = true;
+                } else {
+                    deleteInvitation(organizationId, id); // expired, or a stray duplicate
+                }
+            }
+            if (!resent) {
+                MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+                form.add("id", userId.toString());
+                client.post().uri(admin("/organizations/{org}/members/invite-existing-user"), organizationId)
+                        .headers(this::auth).contentType(MediaType.APPLICATION_FORM_URLENCODED).body(form)
+                        .retrieve().toBodilessEntity();
+            }
+            return null;
+        });
+    }
+
+    @Override
+    public void cancelInvitation(String organizationId, UUID userId) {
+        call("withdraw the invitation", () -> {
+            for (JsonNode invitation : invitations(organizationId, userId)) {
+                deleteInvitation(organizationId, invitation.path("id").asString());
+            }
+            return null;
+        });
+    }
+
+    private List<JsonNode> invitations(String organizationId, UUID userId) {
+        JsonNode user = client.get().uri(admin("/users/{id}"), userId).headers(this::auth).retrieve().body(JsonNode.class);
+        String email = user == null ? "" : user.path("email").asString("");
+        if (email.isEmpty()) {
+            return List.of();
+        }
+        JsonNode found = client.get()
+                .uri(uri -> uri.path(admin("/organizations/{org}/invitations")).queryParam("email", email).build(organizationId))
+                .headers(this::auth).retrieve().body(JsonNode.class);
+        List<JsonNode> result = new ArrayList<>();
+        if (found != null) {
+            found.forEach(result::add);
+        }
+        return result;
+    }
+
+    private void deleteInvitation(String organizationId, String invitationId) {
+        try {
+            client.delete().uri(admin("/organizations/{org}/invitations/{id}"), organizationId, invitationId)
+                    .headers(this::auth).retrieve().toBodilessEntity();
+        } catch (HttpClientErrorException.NotFound e) {
+            log.debug("Invitation already gone from organization {}", organizationId);
+        }
     }
 
     @Override

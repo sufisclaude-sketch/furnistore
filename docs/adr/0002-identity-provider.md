@@ -61,16 +61,27 @@ should be zero for Phase 1.
     real Admin API call.
 13. **Onboarding and invitations** go through `IdentityProviderPort` (Keycloak adapter, tested
     against Keycloak 26.8.2 and Mailpit): one organization per tenant with the `tenant_id`
-    attribute (no e-mail domains), accounts looked up by e-mail and reused across tenants (an
-    existing account keeps its password), organization membership, required actions and
-    `execute-actions-email` (set password, verify e-mail, enrol TOTP for administrative roles; link
-    valid 72 h, returning to the gateway sign-in). tenant-service copies no PII from Keycloak; it
-    reads the e-mail on demand. Deactivation removes the membership but never deletes the account.
+    attribute (no e-mail domains) and `redirectUrl` = the gateway sign-in; accounts looked up by
+    e-mail and reused across tenants (an existing account keeps its password). How a person gets
+    in (`MemberEnrolment`, decided 2026-12-05):
+    - **New account, or one that never finished set-up** (e-mail unverified): membership added
+      directly, then `execute-actions-email` (set password, verify e-mail, enrol TOTP for
+      administrative roles).
+    - **Existing account that can sign in** (works for another tenant): a Keycloak **organization
+      invitation** (`invite-existing-user`). The person becomes a member only by accepting it, so
+      nobody joins a company without agreeing; a missing second factor is set as a required action
+      and asked for at that sign-in. A second invite resends (Keycloak answers 409 to a duplicate);
+      resending replaces the invitation and voids the old link; deactivation deletes it, which
+      also voids the link.
+    Links are valid 72 h (`execute-actions-email` lifespan, and the realm's
+    `actionTokenGeneratedByAdminLifespan` for invitations) and return to the gateway sign-in.
+    tenant-service copies no PII from Keycloak; it reads the e-mail on demand. Deactivation removes
+    the membership but never deletes the account.
 
 ## Consequences
 
-- **Risk accepted (Step 3)**: `manage-realm` lets the service account change any realm setting,
-  because Keycloak has no organization-only admin role. Mitigation: the secret exists only in
+- **Risk accepted (Step 3; accepted by the product owner on 2026-12-05)**: `manage-realm` lets the
+  service account change any realm setting, because Keycloak has no organization-only admin role. Mitigation: the secret exists only in
   tenant-service's environment, the client cannot log users in (no standard or direct grant), and
   every Admin API call sits behind `IdentityProviderPort`. Hardening later: Keycloak fine-grained
   admin permissions v2 to narrow the account to organizations and users.

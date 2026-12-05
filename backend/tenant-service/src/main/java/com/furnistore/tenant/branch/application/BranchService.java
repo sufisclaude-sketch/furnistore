@@ -111,7 +111,7 @@ public class BranchService {
 
     @Transactional
     public BranchView create(BranchCommand command) {
-        tenants.requireCapacityForOneMore(UsageCounter.Resource.BRANCHES);
+        tenants.reserveCapacityForOneMore(UsageCounter.Resource.BRANCHES);
         Country country = tenants.country();
         String timezone = command.timezone() == null ? country.defaultTimezone() : command.timezone();
         validate(country, timezone, command.address());
@@ -156,7 +156,7 @@ public class BranchService {
     public BranchView reactivate(UUID id) {
         Branch branch = visible(id);
         if (!branch.isActive()) {
-            tenants.requireCapacityForOneMore(UsageCounter.Resource.BRANCHES);
+            tenants.reserveCapacityForOneMore(UsageCounter.Resource.BRANCHES);
             branch.reactivate();
             branches.saveAndFlush(branch);
             publish(BranchChanged.Change.REACTIVATED, branch);
