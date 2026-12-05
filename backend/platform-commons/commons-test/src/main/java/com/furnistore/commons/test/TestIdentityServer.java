@@ -50,6 +50,7 @@ public final class TestIdentityServer {
     private final RSAKey foreignKey;
     private final String baseUrl;
     private final Map<String, Map<String, Object>> snapshots = new ConcurrentHashMap<>();
+    private final Map<UUID, String> tenantStatuses = new ConcurrentHashMap<>();
     private volatile boolean snapshotsAvailable = true;
 
     private TestIdentityServer() throws IOException, JOSEException {
@@ -100,7 +101,14 @@ public final class TestIdentityServer {
         body.put("permissions", List.copyOf(permissions));
         body.put("branchIds", branchIds.stream().map(UUID::toString).toList());
         body.put("allBranches", allBranches);
+        body.put("tenantStatus", "ACTIVE");
+        body.put("features", List.of());
         snapshots.put(tenantId + ":" + userId, body);
+    }
+
+    /** Sets the tenant's status; anything but ACTIVE makes {@code /api/v1/me} answer 403 TENANT_INACTIVE like tenant-service. */
+    public void tenantStatus(UUID tenantId, String status) {
+        tenantStatuses.put(tenantId, status);
     }
 
     /** Simulates tenant-service being down (snapshot calls answer 503). */
@@ -230,10 +238,15 @@ public final class TestIdentityServer {
             JWTClaimsSet claims = SignedJWT.parse(authorization.substring(7)).getJWTClaimsSet();
             String userId = claims.getSubject();
             String tenantId = tenantOf(claims);
+            String status = tenantStatuses.getOrDefault(UUID.fromString(tenantId), "ACTIVE");
+            if (!"ACTIVE".equals(status)) {
+                respond(exchange, 403, "{\"status\":403,\"code\":\"TENANT_INACTIVE\"}");
+                return;
+            }
             Map<String, Object> body = snapshots.get(tenantId + ":" + userId);
             if (body == null) {
                 body = Map.of("tenantId", tenantId, "userId", userId, "permissions", List.of(),
-                        "branchIds", List.of(), "allBranches", false);
+                        "branchIds", List.of(), "allBranches", false, "tenantStatus", "ACTIVE", "features", List.of());
             }
             respond(exchange, 200, JSON.writeValueAsString(body));
         } catch (ParseException | RuntimeException e) {

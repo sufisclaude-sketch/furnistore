@@ -99,6 +99,12 @@ public class TenantContextFilter extends OncePerRequestFilter {
         if (organizations.size() == 1 && organizations.getFirst().tenantId() != null) {
             UUID tenantId = organizations.getFirst().tenantId();
             AccessSnapshot snapshot = accessSnapshots.load(identity, tenantId, token);
+            if (!snapshot.tenantActive()) {
+                ProblemResponses.write(response, CommonErrorCode.TENANT_INACTIVE,
+                        "Your company account is not active. Contact your FurniStore administrator.",
+                        request.getRequestURI());
+                return null;
+            }
             Set<String> permissions = new HashSet<>(snapshot.permissions());
             permissions.retainAll(Permissions.TENANT); // a tenant role can never grant platform permissions
             if (platformAdmin) {

@@ -51,9 +51,10 @@ public class ResourceServerSecurityAutoConfiguration {
         return new Authz();
     }
 
+    /** Returns the concrete type so {@link AccessEventsAutoConfiguration} can find the evictor. */
     @Bean
-    @ConditionalOnMissingBean
-    AccessSnapshotProvider accessSnapshotProvider(FurniStoreSecurityProperties properties,
+    @ConditionalOnMissingBean(AccessSnapshotProvider.class)
+    HttpAccessSnapshotProvider accessSnapshotProvider(FurniStoreSecurityProperties properties,
                                                   ObjectProvider<RestClient.Builder> restClientBuilder) {
         return new HttpAccessSnapshotProvider(properties.accessSnapshot(),
                 restClientBuilder.getIfAvailable(RestClient::builder));

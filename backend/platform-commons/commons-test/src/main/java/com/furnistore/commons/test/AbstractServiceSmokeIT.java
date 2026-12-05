@@ -156,9 +156,17 @@ public abstract class AbstractServiceSmokeIT {
                 .organizationWithoutTenant("legacy").build()), 403, "TENANT_NOT_SELECTED");
     }
 
+    /**
+     * A tenant the service accepts as active. Most services ask the test identity server, which knows
+     * every tenant; tenant-service owns the tenant register and creates one.
+     */
+    protected UUID activeTenant() throws Exception {
+        return UUID.randomUUID();
+    }
+
     @Test
     void shouldReachTheApplicationWithAValidTenantToken() throws Exception {
-        String token = IDENTITY.token().tenant("demo", UUID.randomUUID()).build();
+        String token = IDENTITY.token().tenant("demo", activeTenant()).build();
         HttpResponse<String> response = get(port, "/api/v1/does-not-exist", token);
         assertProblem(response, 404, "RESOURCE_NOT_FOUND");
         assertThat(response.headers().firstValue("Content-Security-Policy")).hasValue("default-src 'none'; frame-ancestors 'none'");

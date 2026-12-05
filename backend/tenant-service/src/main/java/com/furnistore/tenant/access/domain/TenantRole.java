@@ -28,6 +28,11 @@ public class TenantRole extends TenantScopedEntity {
         this.builtIn = builtIn;
     }
 
+    /** Custom roles only; built-in roles keep their names. */
+    public void rename(String newName) {
+        this.name = newName;
+    }
+
     public String getCode() {
         return code;
     }

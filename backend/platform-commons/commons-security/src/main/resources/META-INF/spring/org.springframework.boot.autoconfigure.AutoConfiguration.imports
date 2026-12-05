@@ -1,1 +1,2 @@
 com.furnistore.commons.security.ResourceServerSecurityAutoConfiguration
+com.furnistore.commons.security.AccessEventsAutoConfiguration

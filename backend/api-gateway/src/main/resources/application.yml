@@ -53,7 +53,7 @@ spring:
             - id: tenant-service
               uri: ${furnistore.gateway.services.tenant}
               predicates:
-                - Path=/api/v1/me,/api/v1/me/**,/api/v1/tenants/**,/api/v1/plans/**,/api/v1/branches/**,/api/v1/locations/**,/api/v1/settings/**,/api/v1/users/**,/api/v1/invitations/**,/api/v1/roles/**,/api/v1/permissions/**,/api/v1/feature-flags/**,/api/v1/dashboard/tenant/**
+                - Path=/api/v1/me,/api/v1/me/**,/api/v1/tenant,/api/v1/platform/**,/api/v1/tenants/**,/api/v1/plans/**,/api/v1/branches/**,/api/v1/locations/**,/api/v1/settings/**,/api/v1/users/**,/api/v1/invitations/**,/api/v1/roles/**,/api/v1/permissions/**,/api/v1/feature-flags/**,/api/v1/dashboard/tenant/**
             - id: catalog-service
               uri: ${furnistore.gateway.services.catalog}
               predicates:

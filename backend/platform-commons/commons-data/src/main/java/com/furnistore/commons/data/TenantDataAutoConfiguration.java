@@ -5,6 +5,7 @@ import com.furnistore.commons.data.audit.AuditTrail;
 import com.furnistore.commons.data.audit.EntityAuditListener;
 import com.furnistore.commons.data.tenancy.TenantConnectionProvider;
 import com.furnistore.commons.data.tenancy.TenantIdentifierResolver;
+import com.furnistore.commons.data.web.DataProblemHandlers;
 import com.furnistore.commons.security.TenantContext;
 import org.hibernate.cfg.AvailableSettings;
 import org.hibernate.jpa.boot.spi.IntegratorProvider;
@@ -12,6 +13,7 @@ import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.flyway.autoconfigure.FlywayMigrationStrategy;
 import org.springframework.boot.hibernate.autoconfigure.HibernatePropertiesCustomizer;
 import org.springframework.context.annotation.Bean;
@@ -73,6 +75,12 @@ public class TenantDataAutoConfiguration {
     @Bean("furniStoreAuditDateTimeProvider")
     DateTimeProvider furniStoreAuditDateTimeProvider() {
         return () -> Optional.of(Instant.now());
+    }
+
+    @Bean
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    DataProblemHandlers dataProblemHandlers() {
+        return new DataProblemHandlers();
     }
 
     @Bean

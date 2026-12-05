@@ -51,7 +51,29 @@ should be zero for Phase 1.
     not exist yet: after changing the file locally, delete the realm (or `./dev.ps1 reset`) and
     restart Keycloak.
 
+12. **tenant-service service account** (Step 3): client `tenant-service-admin`, client
+    credentials, `fullScopeAllowed: false`. Its service-account user holds exactly the
+    realm-management roles `manage-realm` (create organizations), `manage-users`, `view-users`,
+    `query-users` (Keycloak adds the read-only `query-groups` as part of `view-users`), mapped into
+    the client's scope. Default client scopes `basic`, `roles` and **`kc-admin-api`**: Keycloak 26.8
+    accepts Admin API calls only with the `…/admin/realms/<realm>` audience that scope adds; without
+    it every call is 401 even with the right roles. The contract test checks roles, audience and a
+    real Admin API call.
+13. **Onboarding and invitations** go through `IdentityProviderPort` (Keycloak adapter, tested
+    against Keycloak 26.8.2 and Mailpit): one organization per tenant with the `tenant_id`
+    attribute (no e-mail domains), accounts looked up by e-mail and reused across tenants (an
+    existing account keeps its password), organization membership, required actions and
+    `execute-actions-email` (set password, verify e-mail, enrol TOTP for administrative roles; link
+    valid 72 h, returning to the gateway sign-in). tenant-service copies no PII from Keycloak; it
+    reads the e-mail on demand. Deactivation removes the membership but never deletes the account.
+
 ## Consequences
+
+- **Risk accepted (Step 3)**: `manage-realm` lets the service account change any realm setting,
+  because Keycloak has no organization-only admin role. Mitigation: the secret exists only in
+  tenant-service's environment, the client cannot log users in (no standard or direct grant), and
+  every Admin API call sits behind `IdentityProviderPort`. Hardening later: Keycloak fine-grained
+  admin permissions v2 to narrow the account to organizations and users.
 
 - No licence cost; full control; same IdP on AWS and on-prem.
 - We operate Keycloak ourselves: upgrades (security releases are frequent), backups, HA, theming

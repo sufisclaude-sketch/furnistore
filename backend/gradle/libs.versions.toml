@@ -15,6 +15,10 @@ jacoco = "0.8.16"
 dependency-management = "1.1.7"
 cyclonedx = "3.6.1"
 dependency-check = "13.0.0"
+# Security overrides of transitive versions (kafka-clients 4.4.0, the newest, still pulls the vulnerable
+# ones). Applied to every project in furnistore.java-conventions. Remove when kafka-clients ships them.
+lz4-java = "1.11.4"        # CVE-2026-106451 (HIGH) fixed in 1.11.4; kafka-clients 4.4.0 brings 1.11.2
+snappy-java = "1.1.10.12"  # CVE-2026-93451, CVE-2026-108106 (HIGH) fixed in 1.1.10.9; kafka-clients brings 1.1.10.7
 
 [libraries]
 # Build logic (used by build-logic/ convention plugins)
@@ -47,6 +51,13 @@ spring-boot-starter-restclient = { module = "org.springframework.boot:spring-boo
 spring-boot-starter-jdbc = { module = "org.springframework.boot:spring-boot-starter-jdbc" }
 spring-security-oauth2-jose = { module = "org.springframework.security:spring-security-oauth2-jose" }
 caffeine = { module = "com.github.ben-manes.caffeine:caffeine" }
+spring-boot-starter-kafka = { module = "org.springframework.boot:spring-boot-starter-kafka" }
+
+# Spring Modulith event publication registry (outbox) and Kafka externalization (BOM-managed)
+spring-modulith-events-api = { module = "org.springframework.modulith:spring-modulith-events-api" }
+spring-modulith-events-jdbc = { module = "org.springframework.modulith:spring-modulith-events-jdbc" }
+spring-modulith-events-jackson = { module = "org.springframework.modulith:spring-modulith-events-jackson" }
+spring-modulith-events-kafka = { module = "org.springframework.modulith:spring-modulith-events-kafka" }
 
 # Spring Cloud (BOM-managed)
 spring-cloud-starter-gateway-server-webmvc = { module = "org.springframework.cloud:spring-cloud-starter-gateway-server-webmvc" }
@@ -65,6 +76,7 @@ springdoc-webmvc-ui = { module = "org.springdoc:springdoc-openapi-starter-webmvc
 # Testcontainers (BOM-managed by Spring Boot)
 testcontainers-junit-jupiter = { module = "org.testcontainers:testcontainers-junit-jupiter" }
 testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql" }
+testcontainers-kafka = { module = "org.testcontainers:testcontainers-kafka" }
 
 # Not managed by a BOM
 mapstruct = { module = "org.mapstruct:mapstruct", version.ref = "mapstruct" }

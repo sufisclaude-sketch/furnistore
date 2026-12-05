@@ -11,6 +11,8 @@ dependencies {
     api(libs.spring.boot.testcontainers)
     api(libs.testcontainers.junit.jupiter)
     api(libs.testcontainers.postgresql)
+    api(libs.testcontainers.kafka)
+    api("org.apache.kafka:kafka-clients")
     api(libs.jackson.databind)
     api(libs.spring.security.oauth2.jose)
     api(libs.archunit.junit5)
