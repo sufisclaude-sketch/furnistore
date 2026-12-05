@@ -32,7 +32,7 @@ client's intranet.
 - **Phase 2** (later): sales operations and walk-in leads (`sales-service`). Phase 1 must not need rework for it.
 
 Design docs: [docs/architecture.md](docs/architecture.md), [docs/adr/](docs/adr/),
-[docs/domain/inventory-erd.md](docs/domain/inventory-erd.md).
+[docs/domain/inventory-erd.md](docs/domain/inventory-erd.md), [docs/domain/tenant-erd.md](docs/domain/tenant-erd.md).
 
 ## Repo layout
 
@@ -49,9 +49,9 @@ furnistore/
 │   │     commons-core       Money, error codes, DomainException
 │   │     commons-web        RFC 9457 problems, OpenAPI conventions
 │   │     commons-security   JWT resource server, TenantContext, permissions, MFA policy, authz
-│   │     commons-data       RLS connection hook, TenantScopedEntity, audit log, platform migrations
-│   │     commons-test       PostgreSQL with real roles, TestIdentityServer, ArchUnit rules, smoke tests
-│   │                        (messaging/outbox arrives in Step 3)
+│   │     commons-data       RLS connection hook, TenantScopedEntity, PlatformEntity, audit log, platform migrations
+│   │     commons-messaging  outbox (event_publication) to Kafka, CloudEvents headers, IntegrationEvent
+│   │     commons-test       PostgreSQL with real roles, Kafka, TestIdentityServer, ArchUnit rules, smoke tests
 │   ├── api-gateway/         edge + BFF for the web app
 │   ├── tenant-service/
 │   ├── catalog-service/
@@ -90,7 +90,7 @@ furnistore/
 | E-invoicing | interfaces + stubs in Phase 1; live ZATCA / IRP later |
 | Web logout (2026-12-04) | The web app logs out with a **full-page form POST** to `/logout` (with the CSRF token), never XHR/fetch, so the redirect also ends the Keycloak SSO session |
 | Sign-in session and MFA lifetime (2026-12-04) | A sign-in session lasts **at most 1 hour and ends after 15 minutes idle** (Keycloak SSO session and gateway session). MFA proof lasts the whole session; no step-up re-authentication for admin actions for now |
-| Role-change delay (2026-12-04) | Permission changes may take **up to 60 s** (access-snapshot cache) until event-based eviction arrives with the Step 3 outbox |
+| Role-change delay (2026-12-04, updated 2026-12-05) | Permission changes apply **within seconds** (`AccessChanged` events evict every service's access-snapshot cache); **60 s worst case** if Kafka is late (cache expiry) |
 
 ## Tech stack and pinned versions
 
@@ -144,6 +144,7 @@ it, and override a BOM-managed version only with a comment explaining why.
 | Redis | **8.12.0** (`redis`, GA 2026-11-22) | ElastiCache (Redis OSS 7.2 or Valkey) — decided at the AWS move | Use only commands available in Redis OSS 7.2 (no Redis 8 query engine, JSON or vector types) so the AWS move is a config change. |
 | MinIO | **`cgr.dev/chainguard/minio`**, pinned by digest | Amazon S3 | Official `minio/minio` images are no longer published (Docker Hub 404) and the upstream repo is archived. Chainguard rebuilds from source daily. See [ADR-0009](docs/adr/0009-redis-and-minio.md). |
 | Observability | **`grafana/otel-lgtm:0.41.2`** (Grafana, Prometheus, Tempo, Loki, OTel Collector in one dev container) | Separate components on EKS (or AWS managed Prometheus/Grafana) | Services export traces and metrics over OTLP (`:4318`). |
+| Mail (dev only) | **`axllent/mailpit:v1.34.1`**, pinned by digest | Real SMTP relay (e.g. Amazon SES), decided at the AWS move | Catches every e-mail Keycloak sends (invitations): UI http://localhost:8025, SMTP 1025. |
 
 ### Web and mobile (pinned at their own Step 1)
 
@@ -192,8 +193,22 @@ Testcontainers tests in `src/integrationTest/java` named `*IT`; shared test supp
 
 The realm file is imported only when the realm does not exist. After changing
 `infra/docker-compose/keycloak/realm-furnistore.json`, delete the `furnistore` realm (admin console)
-or run `./dev.ps1 reset` (deletes all local data), then start Keycloak again. The demo tenant's
-roles are seeded by tenant-service in the `local` profile only (`DemoTenantSeeder`).
+or run `./dev.ps1 reset` (deletes all local data), then start Keycloak again. In the `local` profile
+tenant-service seeds the demo tenant `demo-furniture` (SA, GROWTH, "Riyadh Showroom" + "Riyadh
+Warehouse", built-in roles, `demo.manager` as Store manager) through the same services onboarding
+uses (`DemoTenantSeeder`).
+
+### Onboarding a tenant locally
+
+1. Sign in to Swagger UI as `platform.admin` (enrol TOTP on first login; administrative calls need it).
+2. `POST /api/v1/platform/tenants` with alias, legal name, country (`SA`/`IN`; India needs the
+   branch's two-digit GST `stateCode`), plan (`STARTER`/`GROWTH`/`ENTERPRISE`), first branch and
+   administrator e-mail. A failed step leaves the tenant `FAILED`: send the same request again.
+3. Open Mailpit (http://localhost:8025): the administrator's e-mail links to Keycloak to set a
+   password, verify the e-mail and enrol TOTP, then returns to the gateway sign-in.
+   `POST /api/v1/platform/tenants/{id}/admin-invite` sends it again or adds another administrator.
+4. The administrator invites staff with `POST /api/v1/users` and assigns roles per branch with
+   `PUT /api/v1/users/{id}/roles`.
 
 ## Coding conventions
 
@@ -230,8 +245,15 @@ roles are seeded by tenant-service in the `local` profile only (`DemoTenantSeede
 
 ### Messaging
 - Domain events go through the outbox (Spring Modulith event publication registry) and are externalized to Kafka.
-- Topic name: `furnistore.<service>.<aggregate>.v<major>`; key = `<tenantId>:<aggregateId>`.
-- Envelope: CloudEvents 1.0 with `tenantid` extension. Consumers are idempotent (inbox table).
+  Add `commons-messaging`, make the event a record implementing `IntegrationEvent`, and publish it
+  with `ApplicationEventPublisher` inside the transaction; routing, key and headers are automatic.
+  One event per aggregate with a `change` field (`BranchChanged`), declared in `<module>.api.event`.
+- Topic name: `furnistore.<service>.<aggregate>.v<major>`; key = `<tenantId>:<aggregateId>`. Each
+  producing service declares its topics as `NewTopic` beans (created only if missing).
+- Envelope: CloudEvents 1.0 binary mode (`ce_*` headers incl. `ce_tenantid`; body = the event as
+  JSON). Consumers are idempotent (inbox table, from Step 4).
+- Topics so far: `furnistore.tenant.{tenant,settings,branch,location,access}.v1`. Every service
+  listens to `access` and `tenant` to evict cached access snapshots (commons-security).
 
 ### Tenancy and security building blocks (use these, do not re-invent)
 - **Entity**: extend `TenantScopedEntity` (commons-data). Never set `tenantId` yourself.
@@ -253,10 +275,19 @@ roles are seeded by tenant-service in the `local` profile only (`DemoTenantSeede
   actions with `AuditTrail.record(action, type, id, details)` inside the transaction;
   `@AuditExcluded` only for append-only ledger rows.
 - **Platform tables** shared by all services go in `commons-data/src/main/resources/db/platform`
-  (own history `flyway_platform_history`), never in a service's `db/migration`.
-- **Tests**: integration tests use `FurniStorePostgres.register` (app role, RLS active) and
-  `TestIdentityServer` (signed tokens with any tenant, roles, `amr`; `grant(...)` stubs
-  `/api/v1/me`). Every tenant-scoped endpoint gets a two-tenant isolation test.
+  (own history `flyway_platform_history`: V1 `audit_log`, V2 `event_publication`), never in a
+  service's `db/migration`. Global (non-tenant) tables of one service, like tenant-service's `plan`
+  and `tenant`, extend `PlatformEntity` and are reachable only through platform endpoints.
+- **Acting inside a tenant for a platform administrator**: `TenantScopes.callIn(tenantId, ...)`
+  around a call to a `@Transactional` bean method (Hibernate takes the tenant when the session opens).
+- **Inactive tenants**: every service refuses a tenant that is not `ACTIVE` with 403
+  `TENANT_INACTIVE` (status comes with the access snapshot); nothing to do per endpoint.
+- **Tests**: integration tests use `FurniStorePostgres.register` (app role, RLS active),
+  `FurniStoreKafka.register` (Kafka 4.2) and `TestIdentityServer` (signed tokens with any tenant,
+  roles, `amr`; `grant(...)` stubs `/api/v1/me`, `tenantStatus(...)` suspends a tenant).
+  tenant-service tests extend `AbstractTenantServiceIT` (fake identity provider; the Keycloak
+  adapter is tested against real Keycloak + Mailpit). Every tenant-scoped endpoint gets a two-tenant
+  isolation test.
 
 ### Logging and observability
 - Structured JSON logs. Every log line and span carries `tenantId`, `userId`, `traceId`.

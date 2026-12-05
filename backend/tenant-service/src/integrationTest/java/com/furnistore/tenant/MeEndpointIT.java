@@ -3,13 +3,11 @@ package com.furnistore.tenant;
 import com.furnistore.commons.security.BuiltInRole;
 import com.furnistore.commons.security.Permissions;
 import com.furnistore.commons.security.TenantContext;
-import com.furnistore.commons.test.AbstractServiceSmokeIT;
 import com.furnistore.tenant.access.application.AccessService;
+import com.furnistore.tenant.support.AbstractTenantServiceIT;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.test.context.ContextConfiguration;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.net.http.HttpResponse;
 import java.util.ArrayList;
@@ -23,17 +21,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * {@code GET /api/v1/me}: access is computed per tenant from role assignments, and one tenant's
  * assignments never show up for another tenant, even for the same user id.
  */
-@ContextConfiguration(classes = TenantServiceApplication.class)
-class MeEndpointIT extends AbstractServiceSmokeIT {
-
-    static final JsonMapper JSON = JsonMapper.builder().build();
+class MeEndpointIT extends AbstractTenantServiceIT {
 
     @Autowired
     AccessService accessService;
 
     @Test
     void shouldReturnRolesPermissionsAndBranchScopeOfTheSelectedTenant() throws Exception {
-        UUID tenant = UUID.randomUUID();
+        UUID tenant = activeTenant();
         UUID user = UUID.randomUUID();
         UUID riyadh = UUID.randomUUID();
         seed(tenant, () -> {
@@ -53,12 +48,30 @@ class MeEndpointIT extends AbstractServiceSmokeIT {
         assertThat(strings(me.path("branchIds"))).containsExactly(riyadh.toString());
         assertThat(me.path("allBranches").asBoolean()).isTrue();
         assertThat(me.path("mfa").asBoolean()).isTrue();
+        assertThat(me.path("tenantStatus").asString()).isEqualTo("ACTIVE");
+        assertThat(me.path("features").isArray()).isTrue();
+    }
+
+    @Test
+    void shouldRefuseTenantsTheRegisterDoesNotKnowOrHasSuspended() throws Exception {
+        assertProblem(get(port, "/api/v1/me", IDENTITY.token().tenant("ghost", UUID.randomUUID()).build()),
+                403, "TENANT_INACTIVE");
+
+        UUID tenant = activeTenant();
+        UUID user = UUID.randomUUID();
+        seed(tenant, () -> {
+            accessService.ensureBuiltInRoles();
+            accessService.assign(user, "TENANT_ADMIN", null);
+            administration.suspend("Unpaid invoices");
+        });
+        assertProblem(get(port, "/api/v1/me", IDENTITY.token().subject(user).tenant("acme", tenant).mfa().build()),
+                403, "TENANT_INACTIVE");
     }
 
     @Test
     void shouldNeverMixAssignmentsOfDifferentTenants() throws Exception {
-        UUID tenantA = UUID.randomUUID();
-        UUID tenantB = UUID.randomUUID();
+        UUID tenantA = activeTenant();
+        UUID tenantB = activeTenant();
         UUID user = UUID.randomUUID();
         seed(tenantA, () -> {
             accessService.ensureBuiltInRoles();
@@ -81,7 +94,7 @@ class MeEndpointIT extends AbstractServiceSmokeIT {
 
     @Test
     void shouldGiveNothingToAUserWithoutAssignmentsInTheTenant() throws Exception {
-        UUID tenant = UUID.randomUUID();
+        UUID tenant = activeTenant();
         UUID member = UUID.randomUUID();
         seed(tenant, () -> {
             accessService.ensureBuiltInRoles();

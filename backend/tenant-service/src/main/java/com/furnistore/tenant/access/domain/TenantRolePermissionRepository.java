@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -14,4 +15,6 @@ public interface TenantRolePermissionRepository extends JpaRepository<TenantRole
     Set<String> findPermissionsOfRoles(@Param("roleIds") Collection<UUID> roleIds);
 
     boolean existsByRoleIdAndPermission(UUID roleId, String permission);
+
+    List<TenantRolePermission> findByRoleId(UUID roleId);
 }

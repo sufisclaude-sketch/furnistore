@@ -62,6 +62,10 @@ class GatewaySecurityIT {
         Map<String, String> expected = new LinkedHashMap<>();
         expected.put("/api/v1/me", "tenant");
         expected.put("/api/v1/branches/7", "tenant");
+        expected.put("/api/v1/tenant", "tenant");
+        expected.put("/api/v1/platform/tenants?page=0", "tenant");
+        expected.put("/api/v1/roles", "tenant");
+        expected.put("/api/v1/permissions", "tenant");
         expected.put("/api/v1/products/42", "catalog");
         expected.put("/api/v1/stock-items/FS-000123/timeline", "inventory");
         expected.put("/api/v1/invoices?page=0&size=20", "billing");

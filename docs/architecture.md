@@ -120,15 +120,16 @@ service's API (synchronous) or by keeping a local, read-only projection fed by i
 
 | Owner | Owns (source of truth) | Projections it keeps from others |
 |---|---|---|
-| tenant-service | tenant, plan, subscription, branch, warehouse, location, tenant_settings, role, permission, role_permission, user_profile, user_branch_scope, invitation, feature_flag | — |
+| tenant-service | `plan`, `tenant` (platform-level, no RLS), `tenant_settings`, `branch` (stores and warehouses), `location`, `tenant_feature_flag`, `tenant_user` (membership; no PII), `tenant_role`, `tenant_role_permission`, `tenant_user_role` (role + branch scope) — see [tenant ERD](domain/tenant-erd.md) | — |
 | catalog-service | category, brand, product, product_variant, attribute definitions, image metadata, price_list, price, barcode, tax_category | tenant settings (country, currency) |
 | inventory-service | supplier, purchase_order, goods_receipt, supplier_invoice, stock_item, stock_level, stock_movement, stock_reservation, stock_transfer, stock_adjustment, stock_count, reorder_rule, low_stock_alert, repair_order | product_variant_snapshot (catalog), location_snapshot (tenant) |
 | billing-service | customer, quotation, invoice, invoice_line, tax_line, payment, credit_note, invoice_number_series, einvoice_submission | product snapshot at sale time (catalog), tenant settings (tenant) |
 | Keycloak | credentials, MFA devices, sessions, organizations (one per tenant), organization membership | — |
 | Object storage | binary files: product images, invoice PDFs, e-invoice XML, labels | metadata rows stay in the owning service |
 
-Every service also has `event_publication` (outbox), `processed_event` (inbox) and `audit_log`
-tables from platform-commons.
+Every service also has `event_publication` (outbox, platform migration V2 from commons-messaging),
+`processed_event` (inbox, with the first consumer in Step 4) and `audit_log` tables from
+platform-commons.
 
 ## 5. Synchronous vs asynchronous communication
 
@@ -153,7 +154,7 @@ All sync calls propagate the caller's JWT (token relay), carry the trace context
 
 | Producer | Events | Consumers |
 |---|---|---|
-| tenant | `TenantProvisioned`, `TenantSettingsChanged`, `BranchCreated/Updated`, `LocationCreated/Updated`, `UserAccessChanged` | catalog, inventory, billing (projections, cache eviction), gateway (cache eviction) |
+| tenant | `TenantChanged` (ONBOARDED, STATUS_CHANGED, PLAN_CHANGED, FEATURES_CHANGED; carries plan limits incl. max SKUs) on `furnistore.tenant.tenant.v1`; `SettingsChanged` on `.settings.v1`; `BranchChanged` on `.branch.v1`; `LocationChanged` on `.location.v1`; `AccessChanged` (one user, or the whole tenant when a role changes) on `.access.v1` | catalog, inventory, billing (projections from Step 4); every service's access-snapshot cache (eviction, live now) |
 | catalog | `ProductCreated/Updated`, `VariantCreated/Updated/Discontinued`, `PriceChanged` | inventory (variant snapshot), billing (cache eviction) |
 | inventory | `GoodsReceived`, `StockMovementRecorded`, `StockLevelChanged`, `LowStockDetected`, `TransferDispatched`, `TransferReceived`, `AdjustmentApproved`, `ReservationExpired` | billing (availability hints), notifications later, dashboard caches |
 | billing | `InvoiceIssued`, `InvoiceVoided`, `CreditNoteIssued`, `PaymentReceived` | inventory (turn reservation into `SALE` movement, `RETURN` on credit note) |
@@ -317,9 +318,19 @@ sequenceDiagram
   role → permission mapping, user → branch scope.
 - Services resolve an **access snapshot** `(tenantId, userId) → {permissions, branchIds}` by calling
   tenant-service `GET /api/v1/me` **with the caller's own token** (so the lookup is tenant-scoped
-  too), cached in-process (Caffeine) for 60 s. Role changes therefore apply within a minute;
-  event-based eviction (`UserAccessChanged`) arrives with the Kafka outbox. If tenant-service cannot
-  answer, requests fail closed with 503. tenant-service reads its own database instead.
+  too), cached in-process (Caffeine) for 60 s. Every change to roles or assignments publishes
+  `AccessChanged`; each service instance listens on `furnistore.tenant.access.v1` and
+  `furnistore.tenant.tenant.v1` (own consumer group per instance, latest offset) and evicts the
+  user's or the whole tenant's snapshots, so changes apply within seconds. The 60 s expiry stays as
+  the safety net when Kafka is late. If tenant-service cannot answer, requests fail closed with 503.
+  tenant-service reads its own database instead (no cache).
+- **Tenant status gate**: the snapshot carries the tenant's status. Anything but `ACTIVE`
+  (suspended, closed, still onboarding, or unknown to tenant-service) is refused in every service
+  with 403 `TENANT_INACTIVE`. Platform administrators are not affected.
+- **No privilege escalation** in tenant administration: a caller can only grant, change or remove
+  roles whose permissions they hold, and only for branches in their own scope (tenant-wide
+  assignments need a tenant-wide caller). `TENANT_ADMIN` always applies to every branch and the
+  tenant always keeps at least one (409 `LAST_TENANT_ADMIN`).
 - A tenant role can never grant platform permissions; `platform:*` comes only from the
   `PLATFORM_SUPER_ADMIN` realm role.
 - Code checks permissions only, through the `authz` bean:
@@ -330,7 +341,8 @@ sequenceDiagram
   second factor (`otp`, `hwk`, ...), otherwise 403 `MFA_REQUIRED`. Keycloak's browser flow tags
   password as `pwd`, TOTP as `otp` and passkeys as `hwk` for the SSO session (at most 1 h, 15 min idle).
 - Errors: 401 `UNAUTHENTICATED`, 403 `TENANT_NOT_SELECTED` (token with zero or several tenants),
-  403 `BRANCH_NOT_ALLOWED`, 403 `ACCESS_DENIED`, 403 `MFA_REQUIRED`, 503 `SERVICE_UNAVAILABLE`.
+  403 `BRANCH_NOT_ALLOWED`, 403 `ACCESS_DENIED`, 403 `MFA_REQUIRED`, 403 `TENANT_INACTIVE`,
+  503 `SERVICE_UNAVAILABLE`.
 
 ## 8. Deployment view
 

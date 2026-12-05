@@ -34,6 +34,30 @@ We need an ordered, replayable event log per aggregate, available on AWS (MSK) a
 8. **Debezium (CDC from the outbox table)** is kept as a later option if the Modulith publisher
    becomes a throughput bottleneck; the outbox table design does not block that move.
 
+## Implementation notes (Step 3, 2026-12-05)
+
+- Module `platform-commons/commons-messaging`. Events implement `IntegrationEvent` (`eventId`,
+  `tenantId`, `aggregateId`, `occurredAt`, `topic()`, `type()`); one auto-configured
+  `EventExternalizationConfiguration` routes every such event to its topic with key
+  `tenantId:aggregateId`, instead of an `@Externalized` annotation per class.
+- Envelope: **CloudEvents 1.0 binary mode** (headers `ce_specversion`, `ce_id`, `ce_source`,
+  `ce_type`, `ce_time`, `ce_subject`, `ce_tenantid`, `content-type`; the JSON body is the event
+  itself). Binary mode keeps the body a plain domain record; routing data is not in the body.
+- `event_publication` comes from platform migration `V2__event_publication.sql` (owned by the
+  migrator role); Modulith's own schema initialization is off. Completed rows are deleted
+  (`completion-mode: delete`); incomplete ones are republished on restart and resubmitted every
+  30 s once older than 1 minute (`furnistore.messaging.*`).
+- Producer: `acks=all`, idempotence on, `max.block.ms` 10 s so a missing broker fails fast and the
+  event stays in the outbox.
+- Topics: each producing service declares its topics as `NewTopic` beans and Spring's `KafkaAdmin`
+  creates **missing** ones at start-up (local and tests; partitions/replicas from
+  `furnistore.messaging.topics`). On MSK and Strimzi, topics are still created by infrastructure
+  code first; the beans then find them and change nothing.
+- The inbox (`processed_event`) arrives with the first consumer that has side effects (Step 4).
+  The access-snapshot cache eviction listener needs none: evicting twice is harmless.
+- One event per aggregate with a `change` field (`TenantChanged`, `BranchChanged`, ...) rather than
+  one class per verb, so consumers handle one schema per topic.
+
 ## Consequences
 
 - No lost or phantom events across DB/broker failures.

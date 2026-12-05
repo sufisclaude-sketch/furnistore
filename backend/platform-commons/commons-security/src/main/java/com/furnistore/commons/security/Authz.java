@@ -18,6 +18,16 @@ public class Authz {
         return TenantContext.current().map(context -> holds(context, permission)).orElse(false);
     }
 
+    /** The caller belongs to a tenant (any member, whatever their permissions). */
+    public boolean member() {
+        return TenantContext.current().map(context -> context.tenantId() != null).orElse(false);
+    }
+
+    /** The caller holds {@code permission} for every branch of the tenant (not branch-limited). */
+    public boolean canInAllBranches(String permission) {
+        return TenantContext.current().map(context -> context.allBranches() && holds(context, permission)).orElse(false);
+    }
+
     /** The caller holds {@code permission} and the branch is in their scope. */
     public boolean canInBranch(String permission, UUID branchId) {
         return TenantContext.current()

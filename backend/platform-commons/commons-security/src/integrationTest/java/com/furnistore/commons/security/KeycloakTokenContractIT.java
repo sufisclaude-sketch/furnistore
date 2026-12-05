@@ -153,6 +153,46 @@ class KeycloakTokenContractIT {
         assertThat(amrConfigs).as("password, otp and webauthn are tagged").isEqualTo(3);
     }
 
+    /**
+     * tenant-service's service account (ADR-0002): exactly the four realm-management roles, and the
+     * kc-admin-api audience Keycloak 26.8 requires on Admin API tokens (without it every call is 401).
+     */
+    @Test
+    void tenantServiceAccountShouldReachTheAdminApiWithOnlyItsRoles() throws Exception {
+        JsonNode response = token(base + "/realms/furnistore", Map.of("client_id", "tenant-service-admin",
+                "client_secret", "contract-admin-secret", "grant_type", "client_credentials"));
+        assertThat(response.has("access_token")).as(response.toString()).isTrue();
+        Jwt jwt = NimbusJwtDecoder.withJwkSetUri(base + "/realms/furnistore/protocol/openid-connect/certs").build()
+                .decode(response.path("access_token").asString());
+        assertThat(jwt.getAudience()).contains(base + "/admin/realms/furnistore");
+        @SuppressWarnings("unchecked")
+        Map<String, Map<String, List<String>>> resourceAccess = (Map<String, Map<String, List<String>>>) (Map<?, ?>) jwt.getClaimAsMap("resource_access");
+        assertThat(resourceAccess.get("realm-management").get("roles"))
+                .as("query-groups comes with view-users (Keycloak composite, read-only)")
+                .containsExactlyInAnyOrder("manage-realm", "manage-users", "view-users", "query-users", "query-groups");
+
+        HttpResponse<String> organizations = HTTP.send(HttpRequest.newBuilder(URI.create(base + "/admin/realms/furnistore/organizations?max=1"))
+                .header("Authorization", "Bearer " + response.path("access_token").asString()).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(organizations.statusCode()).as(organizations.body()).isEqualTo(200);
+    }
+
+    /** Invitation e-mails go to the realm's SMTP server (Mailpit locally) and return to the gateway sign-in. */
+    @Test
+    void realmShouldSendMailAndAcceptTheSetUpRedirect() throws Exception {
+        JsonNode realm = get("/admin/realms/furnistore");
+        assertThat(realm.path("smtpServer").path("host").asString()).isEqualTo("mailpit");
+        assertThat(realm.path("smtpServer").path("port").asString()).isEqualTo("1025");
+        JsonNode bff = get("/admin/realms/furnistore/clients?clientId=furnistore-bff").get(0);
+        assertThat(texts(bff.path("redirectUris"))).contains("http://localhost:8080/oauth2/authorization/keycloak");
+    }
+
+    private static List<String> texts(JsonNode array) {
+        List<String> values = new java.util.ArrayList<>();
+        array.forEach(value -> values.add(value.asString()));
+        return values;
+    }
+
     private static JsonNode get(String path) throws Exception {
         HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(URI.create(base + path))
                 .header("Authorization", "Bearer " + adminToken).GET().build(), HttpResponse.BodyHandlers.ofString());

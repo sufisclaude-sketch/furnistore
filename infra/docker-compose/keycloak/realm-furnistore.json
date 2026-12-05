@@ -38,6 +38,15 @@
     "ar"
   ],
   "defaultLocale": "en",
+  "smtpServer": {
+    "host": "${KC_SMTP_HOST:mailpit}",
+    "port": "${KC_SMTP_PORT:1025}",
+    "from": "no-reply@furnistore.local",
+    "fromDisplayName": "FurniStore",
+    "auth": "false",
+    "ssl": "false",
+    "starttls": "false"
+  },
   "roles": {
     "realm": [
       {
@@ -63,7 +72,8 @@
       "frontchannelLogout": true,
       "redirectUris": [
         "http://localhost:8080/login/oauth2/code/keycloak",
-        "http://localhost:5173/login/oauth2/code/keycloak"
+        "http://localhost:5173/login/oauth2/code/keycloak",
+        "http://localhost:8080/oauth2/authorization/keycloak"
       ],
       "webOrigins": [
         "http://localhost:8080",
@@ -123,7 +133,7 @@
     {
       "clientId": "tenant-service-admin",
       "name": "tenant-service (Keycloak Admin API)",
-      "description": "Service account used only by tenant-service for organizations and invitations. Admin roles are granted in Step 3.",
+      "description": "Service account used only by tenant-service: organizations (manage-realm), invitations and memberships (manage-users, view-users, query-users). See ADR-0002.",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
@@ -132,9 +142,29 @@
       "standardFlowEnabled": false,
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
-      "serviceAccountsEnabled": true
+      "serviceAccountsEnabled": true,
+      "fullScopeAllowed": false,
+      "defaultClientScopes": [
+        "basic",
+        "roles",
+        "kc-admin-api"
+      ],
+      "optionalClientScopes": []
     }
   ],
+  "clientScopeMappings": {
+    "realm-management": [
+      {
+        "client": "tenant-service-admin",
+        "roles": [
+          "manage-realm",
+          "manage-users",
+          "view-users",
+          "query-users"
+        ]
+      }
+    ]
+  },
   "clientScopes": [
     {
       "name": "phone",
@@ -1862,6 +1892,19 @@
   "firstBrokerLoginFlow": "first broker login",
   "users": [
     {
+      "username": "service-account-tenant-service-admin",
+      "enabled": true,
+      "serviceAccountClientId": "tenant-service-admin",
+      "clientRoles": {
+        "realm-management": [
+          "manage-realm",
+          "manage-users",
+          "view-users",
+          "query-users"
+        ]
+      }
+    },
+    {
       "username": "platform.admin",
       "email": "platform.admin@example.com",
       "firstName": "Platform",
@@ -1904,7 +1947,7 @@
       "name": "Demo Furniture",
       "alias": "demo-furniture",
       "enabled": true,
-      "description": "Local development tenant (tenant-service seeds its roles in the 'local' profile)",
+      "description": "Local development tenant (tenant-service seeds the tenant, branches and roles in the 'local' profile)",
       "attributes": {
         "tenant_id": [
           "0193a0c0-0000-7000-8000-000000000001"

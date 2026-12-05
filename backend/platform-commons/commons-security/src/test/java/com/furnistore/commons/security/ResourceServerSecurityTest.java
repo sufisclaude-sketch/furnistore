@@ -129,6 +129,20 @@ class ResourceServerSecurityTest {
     }
 
     @Test
+    void shouldRefuseEveryCallOfASuspendedTenant() throws Exception {
+        UUID suspended = UUID.randomUUID();
+        UUID user = UUID.randomUUID();
+        IDENTITY.grant(suspended, user, Set.of(Permissions.PRODUCT_READ), Set.of(), true);
+        IDENTITY.tenantStatus(suspended, "SUSPENDED");
+        String token = IDENTITY.token().subject(user).tenant("gone", suspended).build();
+
+        assertProblem(call("/api/v1/test/products", token, null), 403, "TENANT_INACTIVE");
+
+        IDENTITY.tenantStatus(suspended, "ACTIVE");
+        assertThat(call("/api/v1/test/products", token, null).statusCode()).isEqualTo(200);
+    }
+
+    @Test
     void shouldDenyAnythingOutsideTheApi() throws Exception {
         String token = IDENTITY.token().tenant("demo", TENANT).build();
         assertProblem(call("/internal/anything", token, null), 403, "ACCESS_DENIED");

@@ -1,8 +1,7 @@
 package com.furnistore.tenant;
 
-import com.furnistore.commons.test.AbstractServiceSmokeIT;
-import org.springframework.test.context.ContextConfiguration;
+import com.furnistore.tenant.support.AbstractTenantServiceIT;
 
-@ContextConfiguration(classes = TenantServiceApplication.class)
-class TenantServiceSmokeIT extends AbstractServiceSmokeIT {
+/** The shared smoke and security baseline (AbstractServiceSmokeIT) for tenant-service. */
+class TenantServiceSmokeIT extends AbstractTenantServiceIT {
 }
