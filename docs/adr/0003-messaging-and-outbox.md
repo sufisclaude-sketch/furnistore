@@ -58,6 +58,36 @@ We need an ordered, replayable event log per aggregate, available on AWS (MSK) a
 - One event per aggregate with a `change` field (`TenantChanged`, `BranchChanged`, ...) rather than
   one class per verb, so consumers handle one schema per topic.
 
+## Implementation notes (Step 4, 2026-12-06)
+
+- **Inbox**: platform migration `V3__processed_event.sql`, primary key
+  `(tenant_id, consumer, event_id)`, RLS like `audit_log`.
+- **Consumers** implement `IntegrationEventConsumer` (`name()`, `topics()`,
+  `handle(JsonNode body, EventMetadata)`). commons-messaging builds one listener container per
+  consumer bean:
+  - group `<service>.<name>`, earliest offset, so a new consumer reads the whole topic;
+  - `ce_id` and `ce_tenantid` are required; the handler runs as a **system caller** of that tenant
+    (`TenantContext.system`: RLS and audit apply, actor `SYSTEM`, no permissions);
+  - one transaction: insert the `processed_event` row (`on conflict do nothing`), and handle the
+    event only when the row is new;
+  - failures are retried with backoff (`furnistore.messaging.consumers.*`: 5 deliveries, 1 s to 30 s), then sent to the dead-letter
+    topic `<topic>.<group>.dlt`; unreadable messages go there at once. A replay tool is still to come.
+- **Compacted state topics**: `MessagingProperties.compactedTopic(name)`. Tenant, settings, branch,
+  location, product, variant and price topics are compacted: the latest event per key
+  (`tenantId:aggregateId`) is kept forever, so a service that starts later, or rebuilds a
+  projection, still learns every aggregate. `access` keeps the delete policy (only cache eviction).
+  `spring.kafka.admin.modify-topic-configs=true` switches topics that already exist. This replaces
+  "retention 7 days" for state topics in decision 7.
+- **Topics when Kafka starts late**: Spring's `KafkaAdmin` creates the declared topics once, at
+  start-up, and with `fail-fast: false` only logs a failure. `TopicProvisioner` (commons-messaging)
+  calls `KafkaAdmin.initialize()` again every `furnistore.messaging.resubmit-interval` (30 s) until
+  it succeeds, so a service started before the broker was ready gets its topics without a restart
+  and the outbox resubmission then delivers the waiting events. Found in the local walkthrough.
+- Consumers compare the event's `occurredAt` with the projection's and ignore older states, because
+  compaction and retries can deliver an older state after a newer one.
+- First consumer: catalog-service's tenant projection (`furnistore.tenant.tenant.v1` →
+  `catalog_tenant`).
+
 ## Consequences
 
 - No lost or phantom events across DB/broker failures.

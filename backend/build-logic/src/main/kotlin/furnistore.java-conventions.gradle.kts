@@ -26,6 +26,7 @@ dependencyManagement {
         mavenBom(bom("spring-cloud-bom"))
         mavenBom(bom("spring-modulith-bom"))
         mavenBom(bom("springdoc-bom"))
+        mavenBom(bom("aws-sdk-bom"))
     }
     // Security overrides of transitive versions; reasons and versions in libs.versions.toml.
     dependencies {

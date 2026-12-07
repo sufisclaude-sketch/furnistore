@@ -1,5 +1,6 @@
 package com.furnistore.commons.messaging;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -8,6 +9,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Role;
 import org.springframework.core.env.Environment;
+import org.springframework.kafka.core.KafkaAdmin;
 import org.springframework.modulith.events.EventExternalizationConfiguration;
 import org.springframework.modulith.events.FailedEventPublications;
 import org.springframework.modulith.events.RoutingTarget;
@@ -42,5 +44,10 @@ public class MessagingAutoConfiguration {
     IncompletePublicationResubmitter incompletePublicationResubmitter(FailedEventPublications publications,
                                                                       MessagingProperties properties) {
         return new IncompletePublicationResubmitter(publications, properties);
+    }
+
+    @Bean
+    TopicProvisioner topicProvisioner(ObjectProvider<KafkaAdmin> admin) {
+        return new TopicProvisioner(admin.getIfAvailable());
     }
 }

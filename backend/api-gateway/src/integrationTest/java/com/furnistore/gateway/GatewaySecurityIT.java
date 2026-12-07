@@ -174,6 +174,21 @@ class GatewaySecurityIT {
     }
 
     @Test
+    void shouldLoadTheGatewaySignInBarIntoSwaggerUi() throws Exception {
+        HttpResponse<String> script = get(port, SwaggerUiSignInConfiguration.SCRIPT, null);
+        assertThat(script.statusCode()).isEqualTo(200);
+        assertThat(script.headers().firstValue("Content-Type"))
+                .hasValueSatisfying(type -> assertThat(type).startsWith("text/javascript"));
+        assertThat(script.body()).contains("/swagger-ui/sign-in", "/logout", "_csrf");
+
+        HttpResponse<String> initializer = get(port, "/swagger-ui/swagger-initializer.js", null);
+        assertThat(initializer.statusCode()).isEqualTo(200);
+        assertThat(initializer.body()).as("springdoc's configuration is kept")
+                .contains("furnistore-swagger", "/v3/api-docs/swagger-config")
+                .endsWith(SwaggerUiSignInConfiguration.LOADER);
+    }
+
+    @Test
     void shouldExposeActuatorOnManagementPortOnlyAndDenyUnknownPaths() throws Exception {
         assertThat(get(managementPort, "/actuator/health", null).statusCode()).isEqualTo(200);
         assertThat(get(port, "/actuator/health", null).statusCode()).isEqualTo(404);

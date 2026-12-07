@@ -6,6 +6,11 @@
 spring:
   application:
     name: api-gateway
+  servlet:
+    multipart:
+      # The gateway only proxies uploads (product images): parsing them here would consume the body and
+      # apply the 1 MB servlet default. Services enforce their own limits (catalog-service: 5 MB).
+      enabled: false
   profiles:
     default: local
   threads:
@@ -57,7 +62,7 @@ spring:
             - id: catalog-service
               uri: ${furnistore.gateway.services.catalog}
               predicates:
-                - Path=/api/v1/categories/**,/api/v1/brands/**,/api/v1/products/**,/api/v1/variants/**,/api/v1/price-lists/**,/api/v1/barcodes/**,/api/v1/dashboard/catalog/**
+                - Path=/api/v1/categories/**,/api/v1/attributes/**,/api/v1/brands/**,/api/v1/products/**,/api/v1/variants/**,/api/v1/price-lists/**,/api/v1/barcodes/**,/api/v1/dashboard/catalog/**
             - id: inventory-service
               uri: ${furnistore.gateway.services.inventory}
               predicates:

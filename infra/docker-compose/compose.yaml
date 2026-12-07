@@ -141,16 +141,32 @@ services:
     volumes:
       - minio-data:/data
 
-  minio-init:
+  # One-shot set-up steps (the image has no shell, so one `mc` command each). Kept out of `up` (the
+  # "init" profile) because `up --wait` treats an exited container as a failure; `make up` /
+  # `./dev.ps1 up` run them afterwards, in this order. Every step is idempotent.
+  minio-init: &minio-init
     image: cgr.dev/chainguard/minio-client@sha256:bda782869c8a72ba7daf389bc806424f3aa8bfb73ef4e7f637d9bc6c8f009ca4
-    # One-shot: creates the buckets and exits. Kept out of `up` (the "init" profile) because
-    # `up --wait` treats an exited container as a failure; `make up` / `./dev.ps1 up` run it afterwards.
     profiles: ["init"]
     environment:
       MC_HOST_local: http://${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}@minio:9000
     command: ["mb", "--ignore-existing", "local/furnistore-catalog", "local/furnistore-billing"]
+    volumes:
+      - ./minio:/policies:ro
     depends_on:
       - minio
+
+  # catalog-service's own user, limited to its bucket (ADR-0009); never the root user.
+  minio-init-catalog-policy:
+    <<: *minio-init
+    command: ["admin", "policy", "create", "local", "catalog-service", "/policies/catalog-service-policy.json"]
+
+  minio-init-catalog-user:
+    <<: *minio-init
+    command: ["admin", "user", "add", "local", "${MINIO_CATALOG_ACCESS_KEY:?}", "${MINIO_CATALOG_SECRET_KEY:?}"]
+
+  minio-init-catalog-attach:
+    <<: *minio-init
+    command: ["admin", "policy", "attach", "local", "catalog-service", "--user", "${MINIO_CATALOG_ACCESS_KEY:?}"]
 
   mailpit:
     # Dev mail catcher: Keycloak's set-up e-mails (user invitations) land here, nothing leaves the machine.

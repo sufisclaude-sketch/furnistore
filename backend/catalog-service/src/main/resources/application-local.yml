@@ -26,3 +26,9 @@ management:
       export:
         enabled: true
         url: http://127.0.0.1:4318/v1/metrics
+
+furnistore:
+  storage:
+    endpoint: http://localhost:9000
+    access-key: ${MINIO_CATALOG_ACCESS_KEY}
+    secret-key: ${MINIO_CATALOG_SECRET_KEY}

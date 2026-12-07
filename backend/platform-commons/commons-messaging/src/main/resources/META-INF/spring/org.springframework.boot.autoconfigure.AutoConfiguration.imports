@@ -1,1 +1,2 @@
 com.furnistore.commons.messaging.MessagingAutoConfiguration
+com.furnistore.commons.messaging.consumer.EventConsumersAutoConfiguration

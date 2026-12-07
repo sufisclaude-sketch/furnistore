@@ -15,6 +15,7 @@ jacoco = "0.8.16"
 dependency-management = "1.1.7"
 cyclonedx = "3.6.1"
 dependency-check = "13.0.0"
+aws-sdk = "2.60.0"           # AWS SDK for Java v2 (S3 API for MinIO and Amazon S3), verified 2026-12-05
 # Security overrides of transitive versions (kafka-clients 4.4.0, the newest, still pulls the vulnerable
 # ones). Applied to every project in furnistore.java-conventions. Remove when kafka-clients ships them.
 lz4-java = "1.11.4"        # CVE-2026-106451 (HIGH) fixed in 1.11.4; kafka-clients 4.4.0 brings 1.11.2
@@ -30,6 +31,7 @@ spring-boot-bom = { module = "org.springframework.boot:spring-boot-dependencies"
 spring-cloud-bom = { module = "org.springframework.cloud:spring-cloud-dependencies", version.ref = "spring-cloud" }
 spring-modulith-bom = { module = "org.springframework.modulith:spring-modulith-bom", version.ref = "spring-modulith" }
 springdoc-bom = { module = "org.springdoc:springdoc-openapi-bom", version.ref = "springdoc" }
+aws-sdk-bom = { module = "software.amazon.awssdk:bom", version.ref = "aws-sdk" }
 
 # Spring Boot starters (BOM-managed)
 spring-boot-starter-webmvc = { module = "org.springframework.boot:spring-boot-starter-webmvc" }
@@ -77,6 +79,11 @@ springdoc-webmvc-ui = { module = "org.springdoc:springdoc-openapi-starter-webmvc
 testcontainers-junit-jupiter = { module = "org.testcontainers:testcontainers-junit-jupiter" }
 testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql" }
 testcontainers-kafka = { module = "org.testcontainers:testcontainers-kafka" }
+testcontainers-minio = { module = "org.testcontainers:testcontainers-minio" }
+
+# Object storage (AWS SDK v2 BOM)
+aws-s3 = { module = "software.amazon.awssdk:s3" }
+aws-apache5-client = { module = "software.amazon.awssdk:apache5-client" }
 
 # Not managed by a BOM
 mapstruct = { module = "org.mapstruct:mapstruct", version.ref = "mapstruct" }

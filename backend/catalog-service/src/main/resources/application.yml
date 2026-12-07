@@ -25,6 +25,33 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: validate
+  servlet:
+    multipart:
+      # Product images: 5 MB each (UploadInspector checks again, by content).
+      max-file-size: 5MB
+      max-request-size: 6MB
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        # Fail fast when the broker is down; the outbox keeps the event and sends it again.
+        max.block.ms: 10000
+        delivery.timeout.ms: 30000
+        request.timeout.ms: 10000
+    admin:
+      # Start even when Kafka is not up yet; topics are created on the next start.
+      fail-fast: false
+      modify-topic-configs: true
+  modulith:
+    events:
+      # Outbox (ADR-0003): table event_publication comes from the platform migration V2.
+      jdbc:
+        schema-initialization:
+          enabled: false
+      completion-mode: delete
+      republish-outstanding-events-on-restart: true
 
 server:
   port: 8082
@@ -59,6 +86,9 @@ furnistore:
     access-snapshot:
       # tenant-service answers GET /api/v1/me with the caller's permissions (cached 60 s).
       url: ${TENANT_SERVICE_URL:http://localhost:8081}
+  storage:
+    # Product images (ADR-0009). Locally MinIO with catalog-service's own user; on AWS S3 with the pod's role.
+    bucket: ${CATALOG_BUCKET:furnistore-catalog}
   openapi:
     title: FurniStore Catalog API
     description: Categories, brands, products, variants, prices, barcodes and images.

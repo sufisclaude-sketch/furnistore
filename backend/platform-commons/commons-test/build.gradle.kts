@@ -12,6 +12,11 @@ dependencies {
     api(libs.testcontainers.junit.jupiter)
     api(libs.testcontainers.postgresql)
     api(libs.testcontainers.kafka)
+    api(libs.testcontainers.minio)
+    api(libs.aws.s3) {
+        exclude(group = "software.amazon.awssdk", module = "netty-nio-client")
+    }
+    api(libs.aws.apache5.client)
     api("org.apache.kafka:kafka-clients")
     api(libs.jackson.databind)
     api(libs.spring.security.oauth2.jose)

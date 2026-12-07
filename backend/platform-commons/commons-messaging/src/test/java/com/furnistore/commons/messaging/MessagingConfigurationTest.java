@@ -60,7 +60,8 @@ class MessagingConfigurationTest {
     void shouldResubmitOldIncompletePublicationsAndSurviveFailures() {
         FailedEventPublications publications = mock(FailedEventPublications.class);
         var properties = new MessagingProperties("/x", Duration.ofSeconds(30), Duration.ofMinutes(2),
-                new MessagingProperties.Topics(3, 1));
+                new MessagingProperties.Topics(3, 1),
+                new MessagingProperties.Consumers(5, Duration.ofSeconds(1), Duration.ofSeconds(30)));
         var resubmitter = new IncompletePublicationResubmitter(publications, properties);
 
         resubmitter.resubmit();

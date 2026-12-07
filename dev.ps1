@@ -3,7 +3,7 @@
   FurniStore developer commands for Windows. Same targets as the Makefile.
 
 .EXAMPLE
-  ./dev.ps1 env                 # create .env with random local secrets (once)
+  ./dev.ps1 env                 # create .env with random local secrets (again later: adds new keys only)
   ./dev.ps1 up                  # start the local stack (PostgreSQL, Keycloak, Kafka, Redis, MinIO, Grafana)
   ./dev.ps1 run tenant-service  # run one service against the local stack
   ./dev.ps1 check               # build + unit + integration tests + coverage gate
@@ -18,6 +18,8 @@ $Root = $PSScriptRoot
 $EnvFile = Join-Path $Root ".env"
 $ComposeFile = Join-Path $Root "infra\docker-compose\compose.yaml"
 $Services = @("api-gateway", "tenant-service", "catalog-service", "inventory-service", "billing-service")
+# One-shot MinIO set-up (compose profile "init"), in order: buckets, then catalog-service's own user and policy.
+$MinioInitSteps = @("minio-init", "minio-init-catalog-policy", "minio-init-catalog-user", "minio-init-catalog-attach")
 
 # Native tools write progress to stderr. In Windows PowerShell 5.1 that becomes an error record under
 # ErrorActionPreference=Stop, so native calls run with Continue and are judged by their exit code.
@@ -45,7 +47,7 @@ switch ($Target) {
     "help" {
         @"
 FurniStore dev commands (./dev.ps1 <target>)
-  env        Create .env from .env.example with random local secrets (never overwrites)
+  env        Create .env with random local secrets; on an existing .env only add new keys
   up         Start the local stack in the background
   down       Stop the stack (keeps data)
   reset      Stop the stack and DELETE its volumes (databases, Kafka, MinIO)
@@ -61,16 +63,30 @@ FurniStore dev commands (./dev.ps1 <target>)
 "@
     }
     "env" {
-        if (Test-Path $EnvFile) { Write-Host ".env already exists; not overwriting."; return }
-        $lines = Get-Content (Join-Path $Root ".env.example") | ForEach-Object {
+        $utf8 = New-Object Text.UTF8Encoding($false)
+        $template = Get-Content (Join-Path $Root ".env.example")
+        if (Test-Path $EnvFile) {
+            # Never change existing values; only append keys added to .env.example since.
+            $existing = @{}
+            Get-Content $EnvFile | ForEach-Object { if ($_ -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=') { $existing[$Matches[1]] = $true } }
+            $missing = @($template | Where-Object { $_ -match '^([A-Za-z_][A-Za-z0-9_]*)=' -and -not $existing.ContainsKey($Matches[1]) })
+            if ($missing.Count -eq 0) { Write-Host ".env is up to date; nothing changed."; return }
+            $added = $missing | ForEach-Object { if ($_ -match '__GENERATE__') { $_.Replace('__GENERATE__', (New-LocalSecret)) } else { $_ } }
+            $raw = [IO.File]::ReadAllText($EnvFile)
+            if ($raw.Length -gt 0 -and -not $raw.EndsWith("`n")) { [IO.File]::AppendAllText($EnvFile, [Environment]::NewLine, $utf8) }
+            [IO.File]::AppendAllLines($EnvFile, [string[]]$added, $utf8)
+            Write-Host ("Added to .env: " + (($added | ForEach-Object { $_.Split('=')[0] }) -join ', '))
+            return
+        }
+        $lines = $template | ForEach-Object {
             if ($_ -match '__GENERATE__') { $_.Replace('__GENERATE__', (New-LocalSecret)) } else { $_ }
         }
-        [IO.File]::WriteAllLines($EnvFile, [string[]]$lines, (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllLines($EnvFile, [string[]]$lines, $utf8)
         Write-Host "Created .env with random local secrets."
     }
     "up" {
         Invoke-Compose up -d --wait --remove-orphans
-        Invoke-Compose run --rm minio-init
+        foreach ($step in $MinioInitSteps) { Invoke-Compose run --rm $step }
     }
     "down" { Invoke-Compose down }
     "reset" { Invoke-Compose down --volumes }

@@ -50,7 +50,9 @@ furnistore/
 │   │     commons-web        RFC 9457 problems, OpenAPI conventions
 │   │     commons-security   JWT resource server, TenantContext, permissions, MFA policy, authz
 │   │     commons-data       RLS connection hook, TenantScopedEntity, PlatformEntity, audit log, platform migrations
-│   │     commons-messaging  outbox (event_publication) to Kafka, CloudEvents headers, IntegrationEvent
+│   │     commons-messaging  outbox (event_publication) to Kafka, CloudEvents headers, IntegrationEvent,
+│   │                        inbox (processed_event) and IntegrationEventConsumer
+│   │     commons-storage    ObjectStoragePort (S3 API), UploadInspector (magic bytes), MalwareScanner hook
 │   │     commons-test       PostgreSQL with real roles, Kafka, TestIdentityServer, ArchUnit rules, smoke tests
 │   ├── api-gateway/         edge + BFF for the web app
 │   ├── tenant-service/
@@ -96,6 +98,14 @@ furnistore/
 | Plan limits under concurrency (2026-12-05) | Adding a branch or user **locks the tenant row** before counting, so concurrent requests cannot both take the last place |
 | Foreign or inactive branch in a role assignment (2026-12-05) | **422** `BUSINESS_RULE_VIOLATION`, the same for unknown, inactive and another tenant's branch (reveals nothing) |
 | tenant-service `manage-realm` (2026-12-05) | Risk **accepted** (ADR-0002): Keycloak has no organization-only admin role; narrow with fine-grained admin permissions later |
+| Price lists (2026-12-05) | **Tenant-wide** price lists; exactly one is the default (tills use it). Branch price lists later |
+| Product attributes (2026-12-05) | **Defined by the tenant and attached to categories**; subcategories inherit them. Level `PRODUCT` (attribute) or `VARIANT` (option such as fabric or colour) |
+| Cost price visibility (2026-12-05) | `cost` is returned only to callers with `price:manage` or `finance:read`; never in events |
+| State topics (2026-12-06) | Tenant, settings, branch, location, product, variant and price topics are **compacted** (latest state per key kept forever); `access` keeps the delete policy |
+| Tracking mode lock (2026-12-06) | A variant's tracking mode can change until its first stock movement; inventory sets `tracking_mode_locked` (Step 5) |
+| Swagger UI sign-in (2026-12-07) | The gateway's Swagger UI signs in through the **gateway session** (bar with Sign in / Sign out; no token in the browser); "Authorize" stays for popup-capable browsers |
+| Permission lookup timeout (2026-12-07) | Services wait up to **5 s** for tenant-service's `/api/v1/me` (connect 2 s), enough for the first call after a restart |
+| Arabic search normalisation (2026-12-07) | Letter normalisation (أ/ا/إ, ة/ه) comes **later, with OpenSearch**; PostgreSQL search stays as is |
 
 ## Tech stack and pinned versions
 
@@ -138,6 +148,7 @@ it, and override a BOM-managed version only with a comment explaining why.
 | ArchUnit | **1.5.1** | |
 | REST Assured | **7.0.0** | Verify Groovy compatibility at Step 1. |
 | Pact JVM | **4.7.7** | Consumer-driven contracts between services. |
+| AWS SDK for Java v2 | **2.60.0** (BOM) | `s3` + `apache5-client`: object storage for MinIO and Amazon S3 (commons-storage). |
 
 ### Runtime services (images)
 
@@ -193,8 +204,13 @@ Testcontainers tests in `src/integrationTest/java` named `*IT`; shared test supp
 2. Open http://localhost:8080/oauth2/authorization/keycloak and sign in as `demo.manager` (password:
    `KC_DEV_DEMO_PASSWORD` in `.env`). You land on `/api/v1/me`: the demo tenant, the Store manager
    role and its permissions. `platform.admin` must enrol TOTP on first login.
-3. Swagger UI: http://localhost:8080/swagger-ui.html, "Authorize" (client `furnistore-swagger`,
-   scopes `openid organization`).
+3. Swagger UI: http://localhost:8080/swagger-ui.html. **Sign in** in the bar at the top (gateway
+   session, a full-page redirect to Keycloak and back; works in every browser, including the
+   Claude app's browser pane) and **Sign out** there to switch users. "Authorize" (client
+   `furnistore-swagger`, scopes `openid organization`) still works in browsers that open its popup.
+
+In the Claude desktop app, `.claude/launch.json` starts tenant-service, catalog-service and
+api-gateway from the browser pane (fixed ports 8081, 8082, 8080).
 
 The realm file is imported only when the realm does not exist. After changing
 `infra/docker-compose/keycloak/realm-furnistore.json`, delete the `furnistore` realm (admin console)
@@ -216,6 +232,21 @@ uses (`DemoTenantSeeder`).
    another administrator.
 4. The administrator invites staff with `POST /api/v1/users` (same e-mails as above) and assigns
    roles per branch with `PUT /api/v1/users/{id}/roles`.
+
+### Trying the catalog locally
+
+1. `./dev.ps1 env` adds keys that are missing from an existing `.env` (the MinIO `catalog-service`
+   user) without changing the others. Then `./dev.ps1 up`.
+2. Run `tenant-service`, `catalog-service` (port 8082) and `api-gateway`. catalog-service reads
+   `furnistore.tenant.tenant.v1` from the start, so it learns the demo tenant and creates its
+   default price list `RETAIL`; until then catalog writes answer 503 `TENANT_NOT_READY`.
+3. In Swagger UI as `demo.manager` (choose the `catalog` definition at the top):
+   - `POST /api/v1/attributes` (e.g. `fabric`, `ENUM`, level `VARIANT`), `POST /api/v1/categories`
+     (Living Room, then Sofas under it), `PUT /api/v1/categories/{id}/attributes`, `POST /api/v1/brands`;
+   - `POST /api/v1/products`, `POST /api/v1/products/{id}/variants`, `POST /api/v1/products/{id}/activate`;
+   - `PUT /api/v1/price-lists/{id}/prices`, `POST /api/v1/variants/{id}/barcodes` with
+     `{"type": "INTERNAL"}`, then `GET /api/v1/barcodes/{value}` and `GET /api/v1/variants?q=…`;
+   - `POST /api/v1/products/{id}/images` (multipart, JPEG/PNG/WebP up to 5 MB) and open the `url`.
 
 ## Coding conventions
 
@@ -241,7 +272,8 @@ uses (`DemoTenantSeeder`).
 - Money on the wire: `{"amount": "1234.5000", "currency": "SAR"}` (amount as string).
 - Pagination: `page`, `size` (max 200), `sort`; cursor pagination for ledgers and audit logs.
 - Every controller and DTO annotated (`@Tag`, `@Operation`, `@ApiResponse`, `@Schema` with
-  realistic furniture examples).
+  realistic furniture examples). Request examples must be accepted as they are by "Try it out"
+  (catalog-service's `ApiExamplesIT` sends them).
 
 ### Data
 - One database per service (one schema per service locally). No cross-service joins or foreign keys.
@@ -256,11 +288,20 @@ uses (`DemoTenantSeeder`).
   with `ApplicationEventPublisher` inside the transaction; routing, key and headers are automatic.
   One event per aggregate with a `change` field (`BranchChanged`), declared in `<module>.api.event`.
 - Topic name: `furnistore.<service>.<aggregate>.v<major>`; key = `<tenantId>:<aggregateId>`. Each
-  producing service declares its topics as `NewTopic` beans (created only if missing).
+  producing service declares its topics as `NewTopic` beans (created only if missing; if Kafka was
+  not ready at start-up, `TopicProvisioner` retries every 30 s).
 - Envelope: CloudEvents 1.0 binary mode (`ce_*` headers incl. `ce_tenantid`; body = the event as
-  JSON). Consumers are idempotent (inbox table, from Step 4).
-- Topics so far: `furnistore.tenant.{tenant,settings,branch,location,access}.v1`. Every service
-  listens to `access` and `tenant` to evict cached access snapshots (commons-security).
+  JSON).
+- State topics are compacted: declare them with `MessagingProperties.compactedTopic(name)`; others with
+  `topic(name)`.
+- **Consumers**: implement `IntegrationEventConsumer` (`name()`, `topics()`, `handle(body, metadata)`)
+  as a bean. Group `<service>.<name>`; the handler runs as `TenantContext.system` for the event's
+  tenant, in one transaction with its `processed_event` row (duplicates skipped); retries, then
+  `<topic>.<group>.dlt`. Ignore events older than the state you hold (compare `occurredAt`).
+- Topics so far: `furnistore.tenant.{tenant,settings,branch,location,access}.v1`,
+  `furnistore.catalog.{product,variant,price}.v1`. Every service listens to `access` and `tenant`
+  to evict cached access snapshots (commons-security); catalog-service projects `tenant`
+  (`catalog_tenant`: currency, country, SKU limit).
 
 ### Tenancy and security building blocks (use these, do not re-invent)
 - **Entity**: extend `TenantScopedEntity` (commons-data). Never set `tenantId` yourself.
@@ -277,12 +318,14 @@ uses (`DemoTenantSeeder`).
   `@authz.canInBranch('<permission>', #branchId)`. New permissions go into `Permissions` and, if
   appropriate, `BuiltInRole`. Administrative ones go into `Permissions.REQUIRES_MFA`.
 - **Current caller**: `TenantContext.require()` (tenant, user, branch). Background work:
-  `TenantContext.runAs(context, task)`.
+  `TenantContext.runAs(context, task)`; event consumers and jobs act as `TenantContext.system(tenantId,
+  service)` (no permissions, audited as `SYSTEM`).
 - **Audit**: entity changes are audited automatically; mark PII fields `@AuditMasked`; record business
   actions with `AuditTrail.record(action, type, id, details)` inside the transaction;
   `@AuditExcluded` only for append-only ledger rows.
 - **Platform tables** shared by all services go in `commons-data/src/main/resources/db/platform`
-  (own history `flyway_platform_history`: V1 `audit_log`, V2 `event_publication`), never in a
+  (own history `flyway_platform_history`: V1 `audit_log`; commons-messaging adds V2
+  `event_publication` and V3 `processed_event`), never in a
   service's `db/migration`. Global (non-tenant) tables of one service, like tenant-service's `plan`
   and `tenant`, extend `PlatformEntity` and are reachable only through platform endpoints.
 - **Acting inside a tenant for a platform administrator**: `TenantScopes.callIn(tenantId, ...)`
@@ -293,7 +336,9 @@ uses (`DemoTenantSeeder`).
   `FurniStoreKafka.register` (Kafka 4.2) and `TestIdentityServer` (signed tokens with any tenant,
   roles, `amr`; `grant(...)` stubs `/api/v1/me`, `tenantStatus(...)` suspends a tenant).
   tenant-service tests extend `AbstractTenantServiceIT` (fake identity provider; the Keycloak
-  adapter is tested against real Keycloak + Mailpit). Every tenant-scoped endpoint gets a two-tenant
+  adapter is tested against real Keycloak + Mailpit). catalog-service tests extend
+  `AbstractCatalogServiceIT` (Kafka, MinIO via `FurniStoreMinio.register`; `tenant(...)` publishes a
+  `TenantChanged` and waits for the projection). Every tenant-scoped endpoint gets a two-tenant
   isolation test.
 
 ### Logging and observability
@@ -362,8 +407,8 @@ registered token; NVD covers Maven artifacts).
 - Coverage ≥ 80% lines on domain and service layers.
 - No high or critical findings from Dependency-Check, Trivy, Semgrep/CodeQL or Gitleaks.
 - Flyway migrations included (with RLS policies for new tenant tables).
-- OpenAPI and Swagger docs updated: every new endpoint annotated with examples and tried via
-  Swagger "Authorize".
+- OpenAPI and Swagger docs updated: every new endpoint annotated with examples and tried in
+  Swagger UI while signed in.
 - Cross-tenant isolation test for every new tenant-scoped endpoint.
 - CLAUDE.md and docs (architecture, ADRs, ERDs) updated when the design changes.
 - No `TODO` without a linked issue.

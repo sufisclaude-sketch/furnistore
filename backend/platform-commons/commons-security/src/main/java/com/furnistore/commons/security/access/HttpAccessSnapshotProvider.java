@@ -35,9 +35,9 @@ public class HttpAccessSnapshotProvider implements AccessSnapshotProvider, Acces
     }
 
     public HttpAccessSnapshotProvider(FurniStoreSecurityProperties.AccessSnapshot settings, RestClient.Builder builder) {
-        HttpClient httpClient = HttpClient.newBuilder().connectTimeout(settings.timeout()).build();
+        HttpClient httpClient = HttpClient.newBuilder().connectTimeout(settings.connectTimeout()).build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
-        requestFactory.setReadTimeout(settings.timeout());
+        requestFactory.setReadTimeout(settings.readTimeout());
         this.client = builder.clone()
                 .baseUrl(settings.url().toString())
                 .requestFactory(requestFactory)

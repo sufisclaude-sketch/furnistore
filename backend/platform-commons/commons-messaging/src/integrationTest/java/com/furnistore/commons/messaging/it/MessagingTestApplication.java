@@ -2,6 +2,7 @@ package com.furnistore.commons.messaging.it;
 
 import com.furnistore.commons.messaging.IntegrationEvent;
 import com.furnistore.commons.messaging.MessagingProperties;
+import jakarta.persistence.EntityManager;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
@@ -37,5 +38,15 @@ class MessagingTestApplication {
     @Bean
     NewTopic probeTopic(MessagingProperties properties) {
         return properties.topic(TOPIC);
+    }
+
+    @Bean
+    NewTopic inboxProbeTopic(MessagingProperties properties) {
+        return properties.topic(ProbeConsumer.TOPIC);
+    }
+
+    @Bean
+    ProbeConsumer probeConsumer(EntityManager entityManager) {
+        return new ProbeConsumer(entityManager);
     }
 }
