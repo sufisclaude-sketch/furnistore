@@ -23,31 +23,31 @@ import java.util.UUID;
  * Full-text search over products with PostgreSQL ({@code tsvector}, configuration {@code simple}: no
  * stemming, works the same for English and Arabic words). {@code product.search_document} holds the
  * product's code and names, its SKUs and barcodes, brand and category names (with parent categories)
- * and the labels of its attribute and option values. The service refreshes it on every change,
- * because it spans several tables.
+ * and the labels of its attribute and option values, computed by the SQL function
+ * {@code product_search_document} (migration V3). The service refreshes it on every change, because
+ * it spans several tables. Each refresh is one fixed statement with bind parameters.
  */
 @Component
 class ProductSearch {
 
-    /** The text indexed for one product. */
-    private static final String DOCUMENT = """
-            to_tsvector('simple', concat_ws(' ', p.code, p.name_en, p.name_ar,
-              (select string_agg(v.sku, ' ') from product_variant v where v.product_id = p.id),
-              (select string_agg(b.value, ' ') from barcode b join product_variant v on v.id = b.variant_id
-                where v.product_id = p.id),
-              (select concat_ws(' ', br.name_en, br.name_ar) from brand br where br.id = p.brand_id),
-              (select string_agg(concat_ws(' ', c.name_en, c.name_ar), ' ') from category own
-                join category c on strpos(own.path, '/' || cast(c.id as text) || '/') > 0 where own.id = p.category_id),
-              (select string_agg(concat_ws(' ', o.value #>> '{}', av ->> 'labelEn', av ->> 'labelAr'), ' ')
-                from (select e.key, e.value from jsonb_each(p.attributes) e
-                      union all
-                      select e.key, e.value from product_variant v cross join jsonb_each(v.options) e
-                        where v.product_id = p.id) o
-                left join attribute_definition d on d.code = o.key and d.data_type = 'ENUM'
-                left join lateral jsonb_array_elements(coalesce(d.allowed_values, cast('[]' as jsonb))) av
-                  on av ->> 'value' = o.value #>> '{}'
-                where jsonb_typeof(o.value) = 'string')))
-            """;
+    private static final String REFRESH_PRODUCT = """
+            update product p set search_document = product_search_document(p)
+            where p.id = :id""";
+
+    private static final String REFRESH_BRAND = """
+            update product p set search_document = product_search_document(p)
+            where p.brand_id = :id""";
+
+    /** The category and every category under it carry its name in their products' search text. */
+    private static final String REFRESH_CATEGORY = """
+            update product p set search_document = product_search_document(p)
+            where p.category_id in (select c.id from category c
+                                    where strpos(c.path, '/' || cast(:id as text) || '/') > 0)""";
+
+    private static final String REFRESH_ATTRIBUTE = """
+            update product p set search_document = product_search_document(p)
+            where jsonb_exists(p.attributes, :id)
+               or exists (select 1 from product_variant v where v.product_id = p.id and jsonb_exists(v.options, :id))""";
 
     private final EntityManager entityManager;
 
@@ -57,33 +57,31 @@ class ProductSearch {
 
     @Transactional(propagation = Propagation.MANDATORY)
     void refreshProduct(UUID productId) {
-        refresh("p.id = :id", productId);
+        refresh(REFRESH_PRODUCT, productId);
     }
 
     @EventListener
     @Transactional(propagation = Propagation.MANDATORY)
     void on(BrandRenamed event) {
-        refresh("p.brand_id = :id", event.brandId());
+        refresh(REFRESH_BRAND, event.brandId());
     }
 
-    /** The category and every category under it carry its name in their products' search text. */
     @EventListener
     @Transactional(propagation = Propagation.MANDATORY)
     void on(CategoryRenamed event) {
-        refresh("p.category_id in (select c.id from category c where strpos(c.path, '/' || cast(:id as text) || '/') > 0)",
-                event.categoryId());
+        refresh(REFRESH_CATEGORY, event.categoryId());
     }
 
     @EventListener
     @Transactional(propagation = Propagation.MANDATORY)
     void on(AttributeRelabelled event) {
-        refresh("(jsonb_exists(p.attributes, :id) or exists (select 1 from product_variant v"
-                + " where v.product_id = p.id and jsonb_exists(v.options, :id)))", event.code());
+        refresh(REFRESH_ATTRIBUTE, event.code());
     }
 
-    private void refresh(String where, Object id) {
+    /** @param statement one of the fixed {@code REFRESH_*} statements */
+    private void refresh(String statement, Object id) {
         entityManager.flush();
-        entityManager.createNativeQuery("update product p set search_document = " + DOCUMENT + " where " + where)
+        entityManager.createNativeQuery(statement)
                 .setParameter("id", id)
                 .executeUpdate();
     }
