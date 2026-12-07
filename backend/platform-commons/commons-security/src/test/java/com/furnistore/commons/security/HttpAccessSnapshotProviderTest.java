@@ -19,9 +19,11 @@ class HttpAccessSnapshotProviderTest {
 
     static final TestIdentityServer IDENTITY = TestIdentityServer.shared();
 
+    // Generous timeouts: the test identity server shares a busy machine with parallel builds, and these
+    // tests are about caching, not about timing.
     final HttpAccessSnapshotProvider provider = new HttpAccessSnapshotProvider(
             new FurniStoreSecurityProperties.AccessSnapshot(URI.create(IDENTITY.baseUrl()), Duration.ofHours(1),
-                    Duration.ofSeconds(2)),
+                    Duration.ofSeconds(10), Duration.ofSeconds(30)),
             RestClient.builder());
 
     @Test

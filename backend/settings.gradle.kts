@@ -26,6 +26,7 @@ include(
     "platform-commons:commons-security",
     "platform-commons:commons-data",
     "platform-commons:commons-messaging",
+    "platform-commons:commons-storage",
     "platform-commons:commons-test",
     "api-gateway",
     "tenant-service",

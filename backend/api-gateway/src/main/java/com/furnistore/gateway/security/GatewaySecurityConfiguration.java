@@ -10,6 +10,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -26,6 +27,8 @@ import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequest
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizedClientRepository;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
+import org.springframework.security.web.authentication.SavedRequestAwareAuthenticationSuccessHandler;
+import org.springframework.security.web.savedrequest.HttpSessionRequestCache;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
@@ -53,6 +56,8 @@ public class GatewaySecurityConfiguration {
     static final String API_CSP = "default-src 'none'; frame-ancestors 'none'";
     static final RequestMatcher API = PathPatternRequestMatcher.withDefaults().matcher("/api/**");
     static final RequestMatcher BEARER = GatewaySecurityConfiguration::hasBearerToken;
+    /** Swagger UI's "Sign in" (dev and staging): needs a session, then goes back to Swagger UI. */
+    public static final String SWAGGER_SIGN_IN = "/swagger-ui/sign-in";
 
     @Bean
     @Order(1)
@@ -87,17 +92,30 @@ public class GatewaySecurityConfiguration {
         OidcClientInitiatedLogoutSuccessHandler logoutSuccess = new OidcClientInitiatedLogoutSuccessHandler(clientRegistrations);
         logoutSuccess.setPostLogoutRedirectUri(properties.postLogoutRedirectUrl());
 
+        // Only the Swagger UI sign-in page is remembered and returned to after login; every other login
+        // lands on login-success-url, as before.
+        HttpSessionRequestCache requestCache = new HttpSessionRequestCache();
+        requestCache.setRequestMatcher(PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, SWAGGER_SIGN_IN));
+        SavedRequestAwareAuthenticationSuccessHandler loginSuccess = new SavedRequestAwareAuthenticationSuccessHandler();
+        loginSuccess.setDefaultTargetUrl(properties.loginSuccessUrl());
+        loginSuccess.setRequestCache(requestCache);
+
         http
-                .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
-                        .requestMatchers("/oauth2/**", "/login/**", "/error").permitAll()
-                        .requestMatchers("/api-docs/**", "/v3/api-docs", "/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**")
-                        .permitAll()
-                        .requestMatchers(API).authenticated()
-                        .anyRequest().denyAll())
+                .authorizeHttpRequests(auth -> {
+                    auth.requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
+                            .requestMatchers("/oauth2/**", "/login/**", "/error").permitAll();
+                    if (properties.apiDocs().enabled()) {
+                        auth.requestMatchers(HttpMethod.GET, SWAGGER_SIGN_IN).authenticated();
+                    }
+                    auth.requestMatchers("/api-docs/**", "/v3/api-docs", "/v3/api-docs/**", "/swagger-ui.html",
+                                    "/swagger-ui/**").permitAll()
+                            .requestMatchers(API).authenticated()
+                            .anyRequest().denyAll();
+                })
+                .requestCache(cache -> cache.requestCache(requestCache))
                 .oauth2Login(login -> login
                         .authorizationEndpoint(endpoint -> endpoint.authorizationRequestResolver(authorizationRequests))
-                        .defaultSuccessUrl(properties.loginSuccessUrl(), true))
+                        .successHandler(loginSuccess))
                 .oauth2Client(client -> client.authorizedClientRepository(authorizedClientRepository))
                 .logout(logout -> logout.logoutSuccessHandler(logoutSuccess))
                 .csrf(csrf -> csrf.spa().csrfTokenRepository(csrfCookies()))

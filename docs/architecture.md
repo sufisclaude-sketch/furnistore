@@ -121,15 +121,15 @@ service's API (synchronous) or by keeping a local, read-only projection fed by i
 | Owner | Owns (source of truth) | Projections it keeps from others |
 |---|---|---|
 | tenant-service | `plan`, `tenant` (platform-level, no RLS), `tenant_settings`, `branch` (stores and warehouses), `location`, `tenant_feature_flag`, `tenant_user` (membership; no PII), `tenant_role`, `tenant_role_permission`, `tenant_user_role` (role + branch scope) — see [tenant ERD](domain/tenant-erd.md) | — |
-| catalog-service | category, brand, product, product_variant, attribute definitions, image metadata, price_list, price, barcode, tax_category | tenant settings (country, currency) |
+| catalog-service | category, attribute_definition, category_attribute, brand, product, product_variant, barcode, barcode_sequence, product_image (metadata), price_list, price — see [catalog ERD](domain/catalog-erd.md) | catalog_tenant (country, currency, status, SKU limit from `TenantChanged`) |
 | inventory-service | supplier, purchase_order, goods_receipt, supplier_invoice, stock_item, stock_level, stock_movement, stock_reservation, stock_transfer, stock_adjustment, stock_count, reorder_rule, low_stock_alert, repair_order | product_variant_snapshot (catalog), location_snapshot (tenant) |
 | billing-service | customer, quotation, invoice, invoice_line, tax_line, payment, credit_note, invoice_number_series, einvoice_submission | product snapshot at sale time (catalog), tenant settings (tenant) |
 | Keycloak | credentials, MFA devices, sessions, organizations (one per tenant), organization membership | — |
 | Object storage | binary files: product images, invoice PDFs, e-invoice XML, labels | metadata rows stay in the owning service |
 
 Every service also has `event_publication` (outbox, platform migration V2 from commons-messaging),
-`processed_event` (inbox, with the first consumer in Step 4) and `audit_log` tables from
-platform-commons.
+`processed_event` (inbox, platform migration V3, used by every event consumer) and `audit_log`
+tables from platform-commons.
 
 ## 5. Synchronous vs asynchronous communication
 
@@ -155,9 +155,16 @@ All sync calls propagate the caller's JWT (token relay), carry the trace context
 | Producer | Events | Consumers |
 |---|---|---|
 | tenant | `TenantChanged` (ONBOARDED, STATUS_CHANGED, PLAN_CHANGED, FEATURES_CHANGED; carries plan limits incl. max SKUs) on `furnistore.tenant.tenant.v1`; `SettingsChanged` on `.settings.v1`; `BranchChanged` on `.branch.v1`; `LocationChanged` on `.location.v1`; `AccessChanged` (one user, or the whole tenant when a role changes) on `.access.v1` | catalog, inventory, billing (projections from Step 4); every service's access-snapshot cache (eviction, live now) |
-| catalog | `ProductCreated/Updated`, `VariantCreated/Updated/Discontinued`, `PriceChanged` | inventory (variant snapshot), billing (cache eviction) |
+| catalog | `ProductChanged` (CREATED, UPDATED, ACTIVATED, DISCONTINUED, REACTIVATED) on `furnistore.catalog.product.v1`; `VariantChanged` (CREATED, UPDATED, DISCONTINUED, REACTIVATED; the full snapshot incl. `sellable`) on `.variant.v1`; `PriceChanged` (no cost) on `.price.v1` | inventory (variant snapshot, Step 5), billing (cache eviction) |
 | inventory | `GoodsReceived`, `StockMovementRecorded`, `StockLevelChanged`, `LowStockDetected`, `TransferDispatched`, `TransferReceived`, `AdjustmentApproved`, `ReservationExpired` | billing (availability hints), notifications later, dashboard caches |
 | billing | `InvoiceIssued`, `InvoiceVoided`, `CreditNoteIssued`, `PaymentReceived` | inventory (turn reservation into `SALE` movement, `RETURN` on credit note) |
+
+State topics (tenant, settings, branch, location, product, variant, price) are **compacted**: Kafka
+keeps the latest event per key forever, so a service that starts later, or rebuilds a projection,
+still learns every aggregate. Consumers implement `IntegrationEventConsumer` (commons-messaging):
+group `<service>.<consumer>`, the event handled in one transaction with its `processed_event` row
+(duplicates skipped), retries with backoff, then the dead-letter topic `<topic>.<group>.dlt`. See
+ADR-0003.
 
 ### 5.3 Example: issuing an invoice (saga with reservation)
 
@@ -277,7 +284,15 @@ Gateway implementation (Step 2): two filter chains in `GatewaySecurityConfigurat
   401 problem+json, never a login redirect.
 - **Logout** is `POST /logout` with the CSRF header, answered by a redirect to Keycloak's
   end-session endpoint. The web app must submit it as a top-level form (navigation), not XHR:
-  only a navigation follows that redirect and ends the Keycloak SSO session too.
+  only a navigation follows that redirect and ends the Keycloak SSO session too. A form cannot set
+  a header, so it sends the token as `_csrf`, masked the way Spring Security expects
+  (base64url of `random || random XOR token`); a raw cookie value in a form is refused.
+- **Swagger UI sign-in** (dev and staging, 2026-12-07): `furnistore-session.js`, appended to Swagger
+  UI by the gateway, shows a bar with Sign in / Sign out. Sign in opens `GET /swagger-ui/sign-in`,
+  which needs a session, so the browser goes to Keycloak and back (only this request is saved and
+  returned to after login), then to Swagger UI. "Try it out" then uses the session like the web app
+  (springdoc `swagger-ui.csrf` echoes the CSRF cookie). This works where Swagger's "Authorize" popup
+  cannot (embedded browsers that load the popup in the same tab).
 - **Rate limits** (Bucket4j on Redis, both chains): per user and per tenant, 429 problem+json with
   `Retry-After`. If Redis is down, requests are allowed and a warning is logged.
 - **Headers**: CSP `default-src 'none'; frame-ancestors 'none'` on `/api/**`, `X-Frame-Options: DENY`,
@@ -472,8 +487,10 @@ init containers, Routes with edge or re-encrypt TLS.
 - **Resilience**: timeouts, retries (idempotent only), circuit breakers on sync calls; outbox makes
   event publishing survive Kafka outages; consumers are idempotent via `processed_event`.
 - **Idempotency**: `Idempotency-Key` stored in Redis (24 h) with the response hash; replays return the stored response.
-- **Files**: uploads go to the owning service, are checked (type, size, AV hook), then stored in
-  object storage under `tenants/{tenantId}/...`; downloads through short-lived pre-signed URLs.
+- **Files**: uploads go to the owning service (the gateway streams multipart bodies through without
+  parsing them), are checked (type by magic bytes, size, AV hook; `commons-storage`), then stored in
+  object storage under `tenants/{tenantId}/...` with a generated name; downloads through pre-signed
+  URLs valid 5 minutes. Each service has its own bucket and storage user (ADR-0009).
 - **Localization**: API returns message codes; clients translate. Invoice PDFs are bilingual
   (Arabic + English) where the country requires it.
 - **Backups**: Aurora PITR (35 days) and S3 versioning in SaaS; documented backup jobs for on-prem.

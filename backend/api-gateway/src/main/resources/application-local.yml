@@ -5,6 +5,8 @@ furnistore:
       enabled: true
     # No web app yet: after login, show the signed-in user's access (GET /api/v1/me via tenant-service).
     login-success-url: http://localhost:8080/api/v1/me
+    # ...and after logout, Swagger UI (Keycloak allows http://localhost:8080/* for furnistore-bff).
+    post-logout-redirect-url: "{baseUrl}/swagger-ui/index.html"
 
 springdoc:
   api-docs:
@@ -26,6 +28,10 @@ springdoc:
     oauth:
       client-id: furnistore-swagger
       use-pkce-with-authorization-code-grant: true
+    # "Sign in" above Swagger UI uses the gateway session: "Try it out" then echoes the XSRF-TOKEN
+    # cookie in X-XSRF-TOKEN, as the web app does.
+    csrf:
+      enabled: true
 
 management:
   opentelemetry:

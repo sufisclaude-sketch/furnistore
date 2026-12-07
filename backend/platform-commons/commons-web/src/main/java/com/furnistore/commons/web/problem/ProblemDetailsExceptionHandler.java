@@ -2,6 +2,7 @@ package com.furnistore.commons.web.problem;
 
 import com.furnistore.commons.core.error.CommonErrorCode;
 import com.furnistore.commons.core.error.DomainException;
+import com.furnistore.commons.core.error.RetryLaterException;
 import com.furnistore.commons.core.error.ErrorCode;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
@@ -44,7 +45,13 @@ public class ProblemDetailsExceptionHandler extends ResponseEntityExceptionHandl
     public ResponseEntity<ProblemDetail> handleDomainException(DomainException ex, NativeWebRequest request) {
         ErrorCode code = ex.errorCode();
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatusCode.valueOf(code.httpStatus()), ex.detail());
-        return build(problem, code, request);
+        ResponseEntity<ProblemDetail> response = build(problem, code, request);
+        if (ex instanceof RetryLaterException retry) {
+            return ResponseEntity.status(response.getStatusCode())
+                    .header(HttpHeaders.RETRY_AFTER, Long.toString(Math.max(1, retry.retryAfter().toSeconds())))
+                    .body(response.getBody());
+        }
+        return response;
     }
 
     @ExceptionHandler(ConstraintViolationException.class)
@@ -126,6 +133,7 @@ public class ProblemDetailsExceptionHandler extends ResponseEntityExceptionHandl
             case 405 -> CommonErrorCode.METHOD_NOT_ALLOWED;
             case 406 -> CommonErrorCode.NOT_ACCEPTABLE;
             case 409 -> CommonErrorCode.CONFLICT;
+            case 413 -> CommonErrorCode.PAYLOAD_TOO_LARGE;
             case 415 -> CommonErrorCode.UNSUPPORTED_MEDIA_TYPE;
             case 422 -> CommonErrorCode.BUSINESS_RULE_VIOLATION;
             case 429 -> CommonErrorCode.RATE_LIMITED;

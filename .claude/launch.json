@@ -1,0 +1,26 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "tenant-service",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "dev.ps1", "run", "tenant-service"],
+      "port": 8081,
+      "autoPort": false
+    },
+    {
+      "name": "catalog-service",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "dev.ps1", "run", "catalog-service"],
+      "port": 8082,
+      "autoPort": false
+    },
+    {
+      "name": "api-gateway",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "dev.ps1", "run", "api-gateway"],
+      "port": 8080,
+      "autoPort": false
+    }
+  ]
+}

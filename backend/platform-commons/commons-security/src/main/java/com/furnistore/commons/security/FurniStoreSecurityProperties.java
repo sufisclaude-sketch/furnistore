@@ -25,11 +25,15 @@ public record FurniStoreSecurityProperties(
     /**
      * @param url      tenant-service base URL; the snapshot is {@code GET {url}/api/v1/me}
      * @param cacheTtl how long a snapshot is reused (role changes apply within this time)
-     * @param timeout  connect and read timeout for the tenant-service call
+     * @param connectTimeout how long to wait for a connection to tenant-service (a stopped service fails
+     *                       fast)
+     * @param readTimeout    how long to wait for the answer: long enough for the first lookup after
+     *                       tenant-service starts (cold caches, signing keys fetched from Keycloak)
      */
     public record AccessSnapshot(
             @DefaultValue("http://localhost:8081") URI url,
             @DefaultValue("60s") Duration cacheTtl,
-            @DefaultValue("2s") Duration timeout) {
+            @DefaultValue("2s") Duration connectTimeout,
+            @DefaultValue("5s") Duration readTimeout) {
     }
 }

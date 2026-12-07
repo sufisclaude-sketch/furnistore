@@ -12,9 +12,21 @@ help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-10s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 	@echo "  run        Run one service: make run SVC=tenant-service"
 
-env: ## Create .env from .env.example with random local secrets (never overwrites)
-	@if [ -f .env ]; then echo ".env already exists; not overwriting."; else \
-	  awk '{ while (index($$0, "__GENERATE__")) { cmd = "openssl rand -base64 24 | tr -d \"+/=\n\""; cmd | getline s; close(cmd); sub(/__GENERATE__/, "Fs9-" s) } print }' .env.example > .env; \
+# Replaces every __GENERATE__ in a line with a random local secret, then prints the line (awk action).
+GENERATE := { while (index($$0, "__GENERATE__")) { cmd = "openssl rand -base64 24 | tr -d \"+/=\n\""; cmd | getline s; close(cmd); sub(/__GENERATE__/, "Fs9-" s) } print }
+# One-shot MinIO set-up (compose profile "init"), in order: buckets, then catalog-service's own user and policy.
+MINIO_INIT_STEPS := minio-init minio-init-catalog-policy minio-init-catalog-user minio-init-catalog-attach
+
+env: ## Create .env with random local secrets; on an existing .env only add new keys
+	@if [ -f .env ]; then \
+	  added=$$(awk 'NR == FNR { if ($$0 ~ /^[ \t]*[A-Za-z_][A-Za-z0-9_]*=/) { k = $$0; sub(/^[ \t]*/, "", k); sub(/=.*/, "", k); have[k] = 1 } next } \
+	       /^[A-Za-z_][A-Za-z0-9_]*=/ { k = $$0; sub(/=.*/, "", k); if (!(k in have)) $(GENERATE) }' .env .env.example); \
+	  if [ -n "$$added" ]; then \
+	    if [ -n "$$(tail -c1 .env)" ]; then echo >> .env; fi; \
+	    printf '%s\n' "$$added" >> .env; echo "Added to .env: $$(printf '%s\n' "$$added" | cut -d= -f1 | tr '\n' ' ')"; \
+	  else echo ".env is up to date; nothing changed."; fi; \
+	else \
+	  awk '$(GENERATE)' .env.example > .env; \
 	  chmod 600 .env; echo "Created .env with random local secrets."; fi
 
 require-env:
@@ -22,7 +34,7 @@ require-env:
 
 up: require-env ## Start the local stack in the background
 	$(COMPOSE) up -d --wait --remove-orphans
-	$(COMPOSE) run --rm minio-init
+	for step in $(MINIO_INIT_STEPS); do $(COMPOSE) run --rm $$step || exit 1; done
 
 down: require-env ## Stop the stack (keeps data)
 	$(COMPOSE) down

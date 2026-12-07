@@ -17,6 +17,7 @@ public enum CommonErrorCode implements ErrorCode {
     CONCURRENT_MODIFICATION(409, "Resource was modified by someone else"),
     CONFLICT(409, "Conflict with the current state of the resource"),
     PLAN_LIMIT_REACHED(409, "Subscription plan limit reached"),
+    PAYLOAD_TOO_LARGE(413, "Payload too large"),
     UNSUPPORTED_MEDIA_TYPE(415, "Unsupported media type"),
     BUSINESS_RULE_VIOLATION(422, "Business rule violated"),
     CURRENCY_MISMATCH(422, "Currency mismatch"),

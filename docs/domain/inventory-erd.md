@@ -57,8 +57,8 @@ flowchart LR
         B_INV["invoice / credit_note"]
     end
 
-    T_LOC -- "LocationCreated/Updated" --> I_LS
-    C_V -- "VariantCreated/Updated" --> I_VS
+    T_LOC -- "LocationChanged" --> I_LS
+    C_V -- "VariantChanged" --> I_VS
     B_INV -- "InvoiceIssued → SALE<br/>CreditNoteIssued → RETURN" --> I_SI
     B_INV -. "POST /reservations (sync)" .-> I_SI
 ```
@@ -87,8 +87,13 @@ erDiagram
         text name_ar
         text tracking_mode "SERIALIZED | QUANTITY"
         text uom "EA, SET, M, M2"
-        text barcode
-        bool active
+        text barcode "primary barcode"
+        uuid category_id
+        uuid brand_id
+        text tax_category "STANDARD, ZERO_RATED, EXEMPT"
+        text hsn_sac_code
+        bool sellable "variant and product ACTIVE"
+        bool tracking_mode_locked "inventory tells catalog after the first movement (Step 5)"
         timestamptz source_updated_at
     }
 

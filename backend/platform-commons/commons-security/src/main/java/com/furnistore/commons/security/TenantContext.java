@@ -36,6 +36,9 @@ public record TenantContext(
 
     private static final ScopedValue<TenantContext> CURRENT = ScopedValue.newInstance();
 
+    /** The user id of {@link #system} contexts; never a real identity-provider subject. */
+    public static final UUID SYSTEM_USER = new UUID(0L, 0L);
+
     public TenantContext {
         Objects.requireNonNull(userId, "userId");
         Objects.requireNonNull(username, "username");
@@ -58,6 +61,16 @@ public record TenantContext(
         return context;
     }
 
+    /**
+     * The service itself working inside one tenant, e.g. while consuming an event: Row-Level Security
+     * applies to that tenant, audit rows record actor {@code SYSTEM}, and it holds no permissions, so
+     * it can never pass an {@code @authz} check.
+     */
+    public static TenantContext system(UUID tenantId, String service) {
+        Objects.requireNonNull(tenantId, "tenantId");
+        return new TenantContext(tenantId, SYSTEM_USER, "system:" + service, Set.of(), Set.of(), false, false, null);
+    }
+
     /** The current tenant id, if a tenant context is bound. */
     public static Optional<UUID> currentTenantId() {
         return current().map(TenantContext::tenantId);
@@ -69,6 +82,11 @@ public record TenantContext(
 
     public static <T, X extends Throwable> T callAs(TenantContext context, ScopedValue.CallableOp<T, X> task) throws X {
         return ScopedValue.where(CURRENT, context).call(task);
+    }
+
+    /** True for {@link #system} contexts (no person behind the action). */
+    public boolean isSystem() {
+        return SYSTEM_USER.equals(userId);
     }
 
     public boolean hasPermission(String permission) {

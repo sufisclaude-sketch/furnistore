@@ -35,7 +35,7 @@ final class AuditWriter {
         TenantContext context = TenantContext.current().orElse(null);
         try (PreparedStatement statement = connection.prepareStatement(INSERT)) {
             statement.setObject(1, tenantId);
-            if (context != null) {
+            if (context != null && !context.isSystem()) {
                 statement.setObject(2, context.userId());
                 statement.setString(3, "USER");
             } else {

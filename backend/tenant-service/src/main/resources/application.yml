@@ -38,7 +38,8 @@ spring:
     admin:
       # Start even when Kafka is not up yet; topics are created on the next start.
       fail-fast: false
-      modify-topic-configs: false
+      # State topics become compacted on existing installs too (TopicConfiguration).
+      modify-topic-configs: true
   modulith:
     events:
       # Outbox (ADR-0003): table event_publication comes from the platform migration V2.
